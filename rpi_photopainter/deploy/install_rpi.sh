@@ -46,7 +46,7 @@ echo "[2/6] 安装系统依赖包..."
 sudo apt-get update -qq
 sudo apt-get install -y \
   python3-venv python3-pip python3-pil python3-requests python3-flask \
-  python3-spidev python3-gpiozero python3-lgpio python3-smbus i2c-tools
+  python3-spidev python3-gpiozero python3-lgpio python3-smbus i2c-tools util-linux-extra
 
 # 3) 创建共享系统预编译包的轻量虚拟环境
 echo "[3/6] 初始化 Python 虚拟环境 ($VENV_DIR)..."

@@ -215,7 +215,8 @@ PANEL_HTML = """<!DOCTYPE html>
         const ups = data.ups || {};
         if (ups.available) {
           const pct = Math.max(0, Math.min(100, Number(ups.percent || 0)));
-          const chg = ups.is_charging ? '充电中' : '电池放电';
+          const stateMap = { charging: '充电中', external_full: '外接供电 / 已充满', discharging: '电池放电' };
+          const chg = stateMap[ups.power_state] || (ups.is_charging ? '充电中' : '电池放电');
           document.getElementById('upsPercent').textContent = pct.toFixed(1) + '%（' + chg + '）';
           document.getElementById('upsDetail').textContent =
             Number(ups.bus_voltage_v || 0).toFixed(2) + ' V · ' +

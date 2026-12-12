@@ -77,7 +77,46 @@ def read_ds3231_i2c(i2c_bus: int = 1, addr: int = 0x68, bus=None) -> Dict[str, A
                 pass
 
 
-def read_rtc_status(i2c_bus: int = 1, addr: int = 0x68, enabled: bool = True) -> Dict[str, Any]:
+def _read_sysfs_rtc(sysfs_dir: Path = Path("/sys/class/rtc/rtc0")) -> Optional[Dict[str, Any]]:
+    """免 root 读取 Linux 内核暴露的 /sys/class/rtc/rtc0（当 dtoverlay 接管 0x68 时最可靠）。"""
+    epoch_file = sysfs_dir / "since_epoch"
+    date_file = sysfs_dir / "date"
+    time_file = sysfs_dir / "time"
+    if not sysfs_dir.exists():
+        return None
+    try:
+        if epoch_file.exists():
+            epoch = int(epoch_file.read_text(encoding="utf-8").strip())
+            local_dt = dt.datetime.fromtimestamp(epoch).astimezone()
+            return {
+                "available": True,
+                "mode": "kernel_sysfs",
+                "rtc_time": local_dt.isoformat(timespec="seconds"),
+                "system_time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "error": "",
+            }
+        if date_file.exists() and time_file.exists():
+            d_txt = date_file.read_text(encoding="utf-8").strip()
+            t_txt = time_file.read_text(encoding="utf-8").strip()
+            if d_txt and t_txt:
+                return {
+                    "available": True,
+                    "mode": "kernel_sysfs",
+                    "rtc_time": f"{d_txt}T{t_txt}Z",
+                    "system_time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "error": "",
+                }
+    except Exception as exc:
+        logger.debug("读取 %s 失败: %s", sysfs_dir, exc)
+    return None
+
+
+def read_rtc_status(
+    i2c_bus: int = 1,
+    addr: int = 0x68,
+    enabled: bool = True,
+    sysfs_dir: Path = Path("/sys/class/rtc/rtc0"),
+) -> Dict[str, Any]:
     now_str = dt.datetime.now().isoformat(timespec="seconds")
     if not enabled:
         return {
@@ -88,7 +127,12 @@ def read_rtc_status(i2c_bus: int = 1, addr: int = 0x68, enabled: bool = True) ->
             "error": "RTC 已在配置中禁用",
         }
 
-    # 1) 优先检测 Linux 内核 RTC 设备 (/dev/rtc0)
+    # 1) 优先免 root 读取内核 sysfs (/sys/class/rtc/rtc0)
+    sysfs_res = _read_sysfs_rtc(sysfs_dir)
+    if sysfs_res is not None:
+        return sysfs_res
+
+    # 2) 其次尝试 hwclock -r（需要相应权限）
     if Path("/dev/rtc0").exists():
         try:
             proc = subprocess.run(
@@ -109,7 +153,7 @@ def read_rtc_status(i2c_bus: int = 1, addr: int = 0x68, enabled: bool = True) ->
         except Exception as exc:
             logger.debug("hwclock 读取失败，尝试 I2C 回退: %s", exc)
 
-    # 2) 回退通过 I2C 直读 DS3231
+    # 3) 回退通过 I2C 直读 DS3231（仅当内核未占用 0x68 时可用）
     try:
         return read_ds3231_i2c(i2c_bus=i2c_bus, addr=addr)
     except Exception as exc:
