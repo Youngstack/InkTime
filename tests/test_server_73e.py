@@ -118,7 +118,7 @@ class TestServer73E(unittest.TestCase):
 
         self._old_cfg = sys.modules.get("config")
         sys.modules["config"] = fake_cfg
-        for mod_name in ("render_daily_photo", "render_daily_photo_73e", "server"):
+        for mod_name in ("legacy.render_daily_photo", "render_daily_photo_73e", "server"):
             if mod_name in sys.modules:
                 del sys.modules[mod_name]
 
