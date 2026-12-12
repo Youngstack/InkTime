@@ -129,12 +129,13 @@ PANEL_HTML = """<!DOCTYPE html>
     <div class="card">
       <div class="card-title">快捷操作（刷屏约需 12 秒）</div>
       <div class="btn-grid">
+        <button class="primary" id="btnRandom" onclick="runAction('/api/random')">全库随机换一张</button>
         <button class="primary" id="btnToggleOrient" onclick="runAction('/api/toggle-orientation')">一键切换横/竖屏</button>
-        <button class="primary" id="btnNext" onclick="runAction('/api/next')">换下一张今日照片</button>
-        <button id="btnRefresh" onclick="runAction('/api/refresh')">强制重新拉取刷新</button>
+        <button id="btnNext" onclick="runAction('/api/next')">换下一张今日精选</button>
+        <button id="btnRefresh" onclick="runAction('/api/refresh')">强制刷新今日精选</button>
         <button id="btnRotate180" onclick="runAction('/api/toggle-rotate180')">翻转 180°</button>
-        <button class="danger" id="btnClear" onclick="if(confirm('确认清屏刷白？')) runAction('/api/clear')">清屏保养</button>
         <button id="btnRtcSync" onclick="runAction('/api/rtc/sync')">同步系统时间到 RTC</button>
+        <button class="danger" id="btnClear" style="grid-column: 1 / -1;" onclick="if(confirm('确认清屏刷白？')) runAction('/api/clear')">清屏保养</button>
       </div>
     </div>
 
@@ -203,8 +204,13 @@ PANEL_HTML = """<!DOCTYPE html>
         const metaParts = [];
         if (pm.date) metaParts.push('拍摄：' + pm.date);
         if (pm.city) metaParts.push('地点：' + pm.city);
-        if (st.last_index !== undefined) metaParts.push('序号：#' + st.last_index);
-        if (st.last_source) metaParts.push('来源：' + (st.last_source === 'server' ? '服务端' : '本地缓存'));
+        if (st.last_mode === 'random') {
+          const total = pm.total_library ? ('（全库共 ' + pm.total_library + ' 张）') : '';
+          metaParts.push('来源：全库随机' + total);
+        } else {
+          if (st.last_index !== undefined) metaParts.push('今日序号：#' + st.last_index);
+          if (st.last_source) metaParts.push('来源：' + (st.last_source === 'server' ? '今日精选' : '本地缓存'));
+        }
         document.getElementById('photoMeta').textContent = metaParts.join(' · ');
         document.getElementById('lastRefresh').textContent = st.last_refresh_at || '暂无记录';
 
@@ -328,6 +334,13 @@ def create_app(
     def api_next():
         try:
             return jsonify(client.next_photo())
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 500
+
+    @app.post("/api/random")
+    def api_random():
+        try:
+            return jsonify(client.random_photo())
         except Exception as exc:
             return jsonify({"error": str(exc)}), 500
 

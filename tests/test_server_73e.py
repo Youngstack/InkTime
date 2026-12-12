@@ -181,6 +181,56 @@ class TestServer73E(unittest.TestCase):
         self.assertIn("73e_landscape", html_body)
         self.assertIn("73e_portrait", html_body)
 
+    def test_73e_random_photo_on_demand_and_dedup(self) -> None:
+        # 往库里再插入 2 张照片（含一张无 EXIF 日期的照片），总共 3 张
+        p2 = self.img_dir / "trip2.jpg"
+        p3 = self.img_dir / "trip3.jpg"
+        _make_photo(p2)
+        _make_photo(p3)
+        conn = sqlite3.connect(self.db_path)
+        conn.executemany(
+            "INSERT INTO photo_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (str(p2), "山间小路", "旅行", 76.0, 80.0, "清新", json.dumps({"datetime": "2024:05:01 10:00:00"}), 1000, 750, "landscape", "", "山风掠过树梢。", None, None, "杭州"),
+                (str(p3), "无日期老图", "日常", 65.0, 75.0, "自然", None, 1000, 750, "landscape", "", "没有日期也值得被想起。", None, None, ""),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        # 错误 key 返回 404
+        self.assertEqual(self.client.post("/static/inktime/wrongkey/73e/random", json={}).status_code, 404)
+
+        # 连续抽 3 次，每次排除已抽过的 photo_id，应精确覆盖全部 3 张不重复
+        seen = []
+        for _ in range(3):
+            resp = self.client.post("/static/inktime/testsecretkey/73e/random", json={"exclude": seen})
+            self.assertEqual(resp.status_code, 200)
+            data = resp.get_json()
+            self.assertEqual(data["total_library"], 3)
+            self.assertNotIn(data["photo_id"], seen)
+            seen.append(data["photo_id"])
+        self.assertEqual(len(set(seen)), 3)
+
+        # 第 4 次（全库都排除时）应开启新一轮且至少避开刚刚最后一张
+        r4 = self.client.post("/static/inktime/testsecretkey/73e/random", json={"exclude": seen})
+        self.assertEqual(r4.status_code, 200)
+        self.assertNotEqual(r4.get_json()["photo_id"], seen[-1])
+
+        # 验证横/竖屏 random.bin、random.png 与 random_meta.json 都已生成且可下载
+        r_meta = self.client.get("/static/inktime/testsecretkey/73e/random_meta.json")
+        self.assertEqual(r_meta.status_code, 200)
+        self.assertEqual(json.loads(r_meta.data.decode("utf-8"))["photo_id"], r4.get_json()["photo_id"])
+
+        for orient, expected_size in (("landscape", (800, 480)), ("portrait", (480, 800))):
+            rb = self.client.get(f"/static/inktime/testsecretkey/73e/{orient}/random.bin")
+            self.assertEqual(rb.status_code, 200)
+            self.assertEqual(len(rb.data), 192000)
+
+            rp = self.client.get(f"/static/inktime/testsecretkey/73e/{orient}/random.png")
+            self.assertEqual(rp.status_code, 200)
+            self.assertEqual(Image.open(io.BytesIO(rp.data)).size, expected_size)
+
 
 if __name__ == "__main__":
     unittest.main()
