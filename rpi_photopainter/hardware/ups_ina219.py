@@ -50,6 +50,7 @@ class UPSReading:
     power_w: float = 0.0
     percent: float = 0.0
     is_charging: bool = False
+    power_state: str = "unknown"
     timestamp: str = ""
     error: str = ""
 
@@ -113,8 +114,17 @@ class INA219Sensor:
 
         percent = (bus_v - 3.0) / 1.2 * 100.0
         percent = max(0.0, min(100.0, percent))
-        # 正电流为电池充电，负电流为树莓派负载放电
-        is_charging = current_ma > 20.0
+
+        # 正电流 >20mA：充电中；-20~+20mA：外接供电/浮充已满；<-20mA：电池放电
+        if current_ma > 20.0:
+            power_state = "charging"
+            is_charging = True
+        elif current_ma >= -20.0:
+            power_state = "external_full"
+            is_charging = True
+        else:
+            power_state = "discharging"
+            is_charging = False
 
         return UPSReading(
             available=True,
@@ -124,6 +134,7 @@ class INA219Sensor:
             power_w=round(power_w, 3),
             percent=round(percent, 1),
             is_charging=is_charging,
+            power_state=power_state,
             timestamp=dt.datetime.now().isoformat(timespec="seconds"),
         )
 

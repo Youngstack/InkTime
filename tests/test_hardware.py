@@ -91,5 +91,45 @@ class TestHardwareModules(unittest.TestCase):
         self.assertAlmostEqual(res["temperature_c"], 24.75, places=2)
 
 
+import tempfile
+from pathlib import Path
+from rpi_photopainter.hardware.rtc_ds3231 import read_ds3231_i2c, read_rtc_status
+
+
+class _SysfsTestMixin:
+    pass
+
+
+# Extend TestHardwareModules with sysfs RTC & external_full tests
+def _test_sysfs_rtc(self: TestHardwareModules) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "since_epoch").write_text("1797109000\n", encoding="utf-8")
+        res = read_rtc_status(enabled=True, sysfs_dir=d)
+        self.assertTrue(res["available"])
+        self.assertEqual(res["mode"], "kernel_sysfs")
+        self.assertTrue(res["rtc_time"])
+
+
+def _test_external_full(self: TestHardwareModules) -> None:
+    # 4.10V, +1mA 浮充 -> external_full
+    bus_raw = 1025 << 3
+    fake_bus = _FakeI2CBus(
+        {
+            0x01: [0x00, 0x01],
+            0x02: [(bus_raw >> 8) & 0xFF, bus_raw & 0xFF],
+            0x03: [0x00, 0x02],
+            0x04: [0x00, 0x07],
+        }
+    )
+    reading = INA219Sensor(i2c_bus=1, addr=0x43, bus=fake_bus).read()
+    self.assertEqual(reading.power_state, "external_full")
+    self.assertTrue(reading.is_charging)
+
+
+TestHardwareModules.test_sysfs_rtc_without_root = _test_sysfs_rtc
+TestHardwareModules.test_ina219_external_full_state = _test_external_full
+
+
 if __name__ == "__main__":
     unittest.main()
