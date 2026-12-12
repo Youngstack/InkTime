@@ -1,0 +1,18 @@
+services:
+  inktime:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: inktime
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      # 持久化目录：存放 config.py、photos.db、output/（渲染产物）、fonts/（可选自定义字体）
+      - /mnt/user/appdata/inktime:/data
+      # 相册根目录（强烈建议保持 :ro 只读挂载，绝对保护原图）
+      # 若照片存在群晖 NAS，可在 Unraid 用 Unassigned Devices 挂载 SMB 共享，例如：
+      # - /mnt/remotes/SYNOLOGY_photo:/photos:ro
+      - /mnt/user/photos:/photos:ro
