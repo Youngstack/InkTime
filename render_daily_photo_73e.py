@@ -1,0 +1,812 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+Waveshare RPi Zero PhotoPainter (7.3 寸 E6 六色墨水屏, 800x480) 每日相册渲染脚本：
+- 从 photos.db / photo_scores 中选出“历史上的今天”高分照片
+- 支持横屏 (800x480，默认) 与竖屏 (480x800) 双排版，默认同时生成双版本以便树莓派端一键切换
+- 仅对照片区域进行色彩预处理 + E6 六色 Floyd-Steinberg 抖动；文字区域保持纯黑白锐利渲染，无彩色噪点
+- 输出：
+  - <BIN_OUTPUT_DIR>/73e/<orientation>/photo_<idx>.bin  (192,000 字节，800x480 物理显存排布，4bpp 高半字节在前)
+  - <BIN_OUTPUT_DIR>/73e/<orientation>/photo_<idx>.png  (所见即所得 6 色预览图)
+  - <BIN_OUTPUT_DIR>/73e/<orientation>/latest.bin & preview.png
+  - <BIN_OUTPUT_DIR>/73e/meta.json                      (当日选片元数据与文件哈希)
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import random
+import shutil
+import sqlite3
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
+
+import importlib.util
+from types import SimpleNamespace
+
+try:
+    import config as cfg  # type: ignore
+except ImportError:
+    _example_path = Path(__file__).resolve().parent / "config-example.py"
+    if _example_path.exists():
+        _spec = importlib.util.spec_from_file_location("config_example", _example_path)
+        if _spec and _spec.loader:
+            cfg = importlib.util.module_from_spec(_spec)
+            _spec.loader.exec_module(cfg)  # type: ignore
+        else:
+            cfg = SimpleNamespace()
+    else:
+        cfg = SimpleNamespace()
+
+# ========== 物理屏幕与 E6 色板定义 ==========
+
+EPD_WIDTH = 800
+EPD_HEIGHT = 480
+EPD_4BPP_BYTES = (EPD_WIDTH * EPD_HEIGHT) // 2  # 192,000 bytes
+
+VALID_ORIENTATIONS = ("landscape", "portrait")
+
+# 逻辑索引 0..5 -> E6 硬件 4-bit 索引 (匹配 Waveshare epd7in3e.py: 0黑 1白 2黄 3红 5蓝 6绿)
+E6_HW_INDICES = (0, 1, 2, 3, 5, 6)
+
+# 标准 sRGB 六色（用于直观查看或 standard 模式）
+E6_PALETTE_STANDARD: Tuple[Tuple[int, int, int], ...] = (
+    (0, 0, 0),        # 0: Black  -> hw 0
+    (255, 255, 255),  # 1: White  -> hw 1
+    (255, 255, 0),    # 2: Yellow -> hw 2
+    (255, 0, 0),      # 3: Red    -> hw 3
+    (0, 0, 255),      # 4: Blue   -> hw 5
+    (0, 255, 0),      # 5: Green  -> hw 6
+)
+
+# 实测校准后的 E Ink Spectra 6 (E6) 反射显色（更贴近真实纸面观感，照片肤色/天空过渡更自然）
+E6_PALETTE_CALIBRATED: Tuple[Tuple[int, int, int], ...] = (
+    (25, 30, 33),     # 0: Black  -> hw 0
+    (232, 232, 232),  # 1: White  -> hw 1
+    (239, 222, 68),   # 2: Yellow -> hw 2
+    (178, 19, 24),    # 3: Red    -> hw 3
+    (33, 87, 186),    # 4: Blue   -> hw 5
+    (18, 95, 32),     # 5: Green  -> hw 6
+)
+
+# 预生成 256 字节查表：用于 <1ms 原地交换单字节高低半字节（配合字节倒序即精确 180° 旋转）
+_SWAP_NIBBLE_TABLE = bytes(((b & 0x0F) << 4) | (b >> 4) for b in range(256))
+
+# 硬件索引 -> RGB 反向映射（用于将 4bpp BIN 解码回预览 PNG 以便调试/校验）
+HW_INDEX_TO_RGB_CALIBRATED = {
+    hw: rgb for hw, rgb in zip(E6_HW_INDICES, E6_PALETTE_CALIBRATED)
+}
+HW_INDEX_TO_RGB_STANDARD = {
+    hw: rgb for hw, rgb in zip(E6_HW_INDICES, E6_PALETTE_STANDARD)
+}
+
+ROOT_DIR = Path(__file__).resolve().parent
+
+
+# ========== 配置读取工具 ==========
+
+def _resolve_path(val: str, default_rel: str) -> Path:
+    raw = str(val or default_rel).strip() or default_rel
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = (ROOT_DIR / p).resolve()
+    return p
+
+
+def get_runtime_config() -> Dict[str, Any]:
+    db_path = _resolve_path(getattr(cfg, "DB_PATH", "./photos.db"), "./photos.db")
+    bin_output_dir = _resolve_path(getattr(cfg, "BIN_OUTPUT_DIR", "./output"), "./output")
+    font_raw = str(getattr(cfg, "FONT_PATH", "") or "").strip()
+    font_path = _resolve_path(font_raw, "") if font_raw else None
+
+    default_orientation = str(getattr(cfg, "E6_DEFAULT_ORIENTATION", "landscape") or "landscape").strip().lower()
+    if default_orientation not in VALID_ORIENTATIONS:
+        default_orientation = "landscape"
+
+    render_orientations_cfg = getattr(cfg, "E6_RENDER_ORIENTATIONS", ["landscape", "portrait"])
+    if isinstance(render_orientations_cfg, str):
+        render_orientations = [o.strip().lower() for o in render_orientations_cfg.split(",") if o.strip()]
+    else:
+        render_orientations = [str(o).strip().lower() for o in (render_orientations_cfg or [])]
+    render_orientations = [o for o in render_orientations if o in VALID_ORIENTATIONS]
+    if not render_orientations:
+        render_orientations = [default_orientation]
+
+    palette_mode = str(getattr(cfg, "E6_PALETTE_MODE", "calibrated") or "calibrated").strip().lower()
+    if palette_mode not in ("calibrated", "standard"):
+        palette_mode = "calibrated"
+
+    crop_mode = str(getattr(cfg, "E6_CROP_MODE", "cover") or "cover").strip().lower()
+    if crop_mode not in ("cover", "contain"):
+        crop_mode = "cover"
+
+    return {
+        "db_path": db_path,
+        "bin_output_dir": bin_output_dir,
+        "font_path": font_path,
+        "memory_threshold": float(getattr(cfg, "MEMORY_THRESHOLD", 70.0) or 70.0),
+        "daily_photo_quantity": max(1, int(getattr(cfg, "DAILY_PHOTO_QUANTITY", 5) or 5)),
+        "default_orientation": default_orientation,
+        "render_orientations": render_orientations,
+        "palette_mode": palette_mode,
+        "saturation": float(getattr(cfg, "E6_SATURATION", 1.20) or 1.20),
+        "contrast": float(getattr(cfg, "E6_CONTRAST", 1.05) or 1.05),
+        "sharpness": float(getattr(cfg, "E6_SHARPNESS", 1.10) or 1.10),
+        "crop_mode": crop_mode,
+    }
+
+
+def resolve_font_path(configured: Optional[Path] = None) -> Optional[Path]:
+    """优先使用配置字体，否则自动探测常见中文字体（Linux/RPi/macOS/Windows）。"""
+    if configured and configured.exists() and configured.is_file():
+        return configured
+
+    # 1) 项目自带 resources/fonts/ 目录
+    for folder in (ROOT_DIR / "resources" / "fonts", ROOT_DIR / "resource" / "fonts"):
+        if folder.is_dir():
+            for ext in ("*.ttf", "*.otf", "*.ttc"):
+                matches = sorted(folder.glob(ext))
+                if matches:
+                    return matches[0]
+
+    # 2) 常见系统 CJK 字体
+    candidates = [
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+    ]
+    for c in candidates:
+        p = Path(c)
+        if p.exists() and p.is_file():
+            return p
+
+    return None
+
+
+def _load_font(font_path: Optional[Path], size: int) -> ImageFont.ImageFont:
+    if font_path is not None:
+        try:
+            return ImageFont.truetype(str(font_path), size)
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+
+# ========== DB 与 EXIF / 选片逻辑（与原项目保持一致） ==========
+
+def extract_date_from_exif(exif_json: Optional[str]) -> str:
+    if not exif_json:
+        return ""
+    try:
+        data = json.loads(exif_json)
+    except Exception:
+        return ""
+    dt_str = data.get("datetime")
+    if not dt_str:
+        return ""
+    try:
+        date_part = str(dt_str).split()[0]
+        parts = date_part.replace(":", "-").split("-")
+        if len(parts) >= 3:
+            return f"{parts[0]}-{parts[1]}-{parts[2]}"
+    except Exception:
+        return ""
+    return ""
+
+
+def load_sim_rows(db_path: Path) -> List[Dict[str, Any]]:
+    if not db_path.exists():
+        raise SystemExit(f"找不到数据库文件: {db_path}")
+
+    conn = sqlite3.connect(db_path)
+    c = conn.cursor()
+    rows = c.execute(
+        """
+        SELECT path,
+               exif_json,
+               side_caption,
+               memory_score,
+               exif_gps_lat,
+               exif_gps_lon,
+               exif_city
+        FROM photo_scores
+        WHERE exif_json IS NOT NULL
+        """
+    ).fetchall()
+    conn.close()
+
+    items: List[Dict[str, Any]] = []
+    for path, exif_json, side_caption, memory_score, gps_lat, gps_lon, exif_city in rows:
+        date_str = extract_date_from_exif(exif_json)
+        if not date_str:
+            continue
+        if "screenshot" in str(path).lower():
+            continue
+        try:
+            _, m, d = map(int, date_str.split("-"))
+        except Exception:
+            continue
+        items.append(
+            {
+                "path": str(path),
+                "date": date_str,
+                "md": f"{m:02d}-{d:02d}",
+                "side": side_caption or "",
+                "memory": float(memory_score) if memory_score is not None else -1.0,
+                "lat": gps_lat,
+                "lon": gps_lon,
+                "city": exif_city or "",
+            }
+        )
+    return items
+
+
+def md_to_day_of_year(md: str) -> Optional[int]:
+    try:
+        m, d = map(int, md.split("-"))
+        days_before = [0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+        if m < 1 or m > 12:
+            return None
+        return days_before[m] + d
+    except Exception:
+        return None
+
+
+def day_of_year_to_md(day: int) -> str:
+    base = dt.date(2001, 1, 1) + dt.timedelta(days=day - 1)
+    return f"{base.month:02d}-{base.day:02d}"
+
+
+def choose_photos_for_today(
+    items: List[Dict[str, Any]],
+    today: dt.date,
+    count: int = 5,
+    memory_threshold: float = 70.0,
+    rng: Optional[random.Random] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    if not items:
+        raise RuntimeError("没有任何可用照片")
+
+    rand = rng or random
+    by_md: Dict[str, List[Dict[str, Any]]] = {}
+    for it in items:
+        by_md.setdefault(it["md"], []).append(it)
+    for arr in by_md.values():
+        arr.sort(key=lambda x: x.get("memory", -1.0), reverse=True)
+
+    target_md = f"{today.month:02d}-{today.day:02d}"
+    target_doy = md_to_day_of_year(target_md)
+    if target_doy is None:
+        raise RuntimeError(f"无法解析今天的月日: {target_md}")
+
+    for offset in range(0, 365):
+        doy = target_doy - offset
+        if doy <= 0:
+            doy += 365
+        md = day_of_year_to_md(doy)
+        arr = by_md.get(md, [])
+        if not arr:
+            continue
+        candidates = [p for p in arr if p.get("memory", -1.0) > memory_threshold]
+        if not candidates:
+            continue
+
+        if len(candidates) >= count:
+            chosen_list = rand.sample(candidates, count)
+        else:
+            chosen_list = list(candidates)
+            for extra in arr:
+                if extra in chosen_list:
+                    continue
+                chosen_list.append(extra)
+                if len(chosen_list) >= count:
+                    break
+
+        info = {
+            "target_md": target_md,
+            "used_md": md,
+            "day_offset": -offset,
+            "candidate_count": len(candidates),
+            "total_count_md": len(arr),
+            "threshold": memory_threshold,
+            "fallback_global_max": False,
+        }
+        return chosen_list, info
+
+    sorted_all = sorted(items, key=lambda x: x.get("memory", -1.0), reverse=True)
+    chosen_list = sorted_all[:count]
+    info = {
+        "target_md": target_md,
+        "used_md": chosen_list[0]["md"] if chosen_list else "",
+        "day_offset": None,
+        "candidate_count": len(chosen_list),
+        "total_count_md": len(items),
+        "threshold": memory_threshold,
+        "fallback_global_max": True,
+    }
+    return chosen_list, info
+
+
+# ========== 文案排版与图像合成 ==========
+
+def wrap_text_chinese(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.ImageFont,
+    max_width: int,
+    max_lines: int,
+) -> List[str]:
+    if not text:
+        return []
+    lines: List[str] = []
+    line = ""
+    for ch in text:
+        if ch in ("\r", "\n"):
+            if line:
+                lines.append(line)
+                line = ""
+                if len(lines) >= max_lines:
+                    break
+            continue
+        test = line + ch
+        if draw.textlength(test, font=font) <= max_width:
+            line = test
+        else:
+            if line:
+                lines.append(line)
+            line = ch
+            if len(lines) >= max_lines:
+                break
+    if line and len(lines) < max_lines:
+        lines.append(line)
+    return lines
+
+
+def format_date_display(date_str: str) -> str:
+    if not date_str:
+        return ""
+    parts = date_str.split("-")
+    if len(parts) < 3:
+        return date_str
+    try:
+        return f"{parts[0]}.{int(parts[1])}.{int(parts[2])}"
+    except Exception:
+        return date_str
+
+
+def format_location(lat: Any, lon: Any, city: str) -> str:
+    if city and str(city).strip():
+        return str(city).strip()
+    if lat is None or lon is None:
+        return ""
+    try:
+        return f"{float(lat):.5f}, {float(lon):.5f}"
+    except Exception:
+        return ""
+
+
+def _fit_photo_to_area(
+    img: Image.Image,
+    area_w: int,
+    area_h: int,
+    crop_mode: str = "cover",
+) -> Image.Image:
+    img_w, img_h = img.size
+    if img_w <= 0 or img_h <= 0:
+        raise RuntimeError(f"图片尺寸非法: {img.size}")
+
+    if crop_mode == "contain":
+        scale = min(area_w / img_w, area_h / img_h)
+        draw_w = max(1, int(round(img_w * scale)))
+        draw_h = max(1, int(round(img_h * scale)))
+        resized = img.resize((draw_w, draw_h), Image.Resampling.LANCZOS)
+        bg = Image.new("RGB", (area_w, area_h), (255, 255, 255))
+        bg.paste(resized, ((area_w - draw_w) // 2, (area_h - draw_h) // 2))
+        return bg
+
+    # 默认 cover：铺满居中裁剪，无黑边
+    scale = max(area_w / img_w, area_h / img_h)
+    draw_w = max(area_w, int(round(img_w * scale)))
+    draw_h = max(area_h, int(round(img_h * scale)))
+    resized = img.resize((draw_w, draw_h), Image.Resampling.LANCZOS)
+    left = max(0, (draw_w - area_w) // 2)
+    top = max(0, (draw_h - area_h) // 2)
+    return resized.crop((left, top, left + area_w, top + area_h))
+
+
+def _enhance_photo(
+    img: Image.Image,
+    saturation: float = 1.20,
+    contrast: float = 1.05,
+    sharpness: float = 1.10,
+) -> Image.Image:
+    out = img
+    if abs(saturation - 1.0) > 1e-3:
+        out = ImageEnhance.Color(out).enhance(saturation)
+    if abs(contrast - 1.0) > 1e-3:
+        out = ImageEnhance.Contrast(out).enhance(contrast)
+    if abs(sharpness - 1.0) > 1e-3:
+        out = ImageEnhance.Sharpness(out).enhance(sharpness)
+    return out
+
+
+def _render_text_bar_l(
+    item: Dict[str, Any],
+    width: int,
+    height: int,
+    orientation: str,
+    font_path: Optional[Path],
+) -> Image.Image:
+    """
+    把底部文字区单独渲染为灰度图 ("L", 白底 255 + 黑字 0)，
+    后续做干净的二值阈值映射，确保中文字笔画锐利、无红黄蓝彩色抖动噪点。
+    """
+    bar = Image.new("L", (width, height), 255)
+    draw = ImageDraw.Draw(bar)
+
+    padding_x = 24
+    text_width = width - 2 * padding_x
+    side_text = (item.get("side") or "").strip()
+    date_display = format_date_display(item.get("date") or "")
+    loc_display = format_location(item.get("lat"), item.get("lon"), item.get("city") or "")
+
+    # 顶部分隔细线，增强照片与纸面留白区的层次感
+    draw.line([(0, 0), (width - 1, 0)], fill=0, width=1)
+
+    if orientation == "landscape":
+        # 800x84 底部文字栏：1行文案时视觉舒展，超长自动缩字号折2行避免与日期重叠
+        font_cap_lg = _load_font(font_path, 22)
+        lines = wrap_text_chinese(draw, side_text, font_cap_lg, text_width, max_lines=2)
+        if len(lines) <= 1:
+            font_cap = font_cap_lg
+            font_meta = _load_font(font_path, 18)
+            if lines:
+                draw.text((padding_x, 12), lines[0], font=font_cap, fill=0)
+            meta_y = 50
+        else:
+            font_cap = _load_font(font_path, 19)
+            font_meta = _load_font(font_path, 16)
+            lines = wrap_text_chinese(draw, side_text, font_cap, text_width, max_lines=2)
+            y = 7
+            for line in lines:
+                draw.text((padding_x, y), line, font=font_cap, fill=0)
+                y += 22
+            meta_y = 56
+    else:
+        # 480x100 底部文字栏：延续原版 InkTime 竖屏风格
+        font_cap = _load_font(font_path, 22)
+        font_meta = _load_font(font_path, 20)
+        y = 10
+        if side_text:
+            lines = wrap_text_chinese(draw, side_text, font_cap, text_width, max_lines=2)
+            for line in lines:
+                draw.text((padding_x, y), line, font=font_cap, fill=0)
+                y += 25
+        meta_y = 66
+
+    if date_display:
+        draw.text((padding_x, meta_y), date_display, font=font_meta, fill=0)
+
+    if loc_display:
+        loc_w = draw.textlength(loc_display, font=font_meta)
+        loc_x = max(padding_x, int(round(padding_x + text_width - loc_w)))
+        draw.text((loc_x, meta_y), loc_display, font=font_meta, fill=0)
+
+    return bar
+
+
+# ========== E6 六色量化、4bpp 打包与旋转 ==========
+
+def _build_palette_image(palette_mode: str = "calibrated") -> Image.Image:
+    palette = E6_PALETTE_CALIBRATED if palette_mode == "calibrated" else E6_PALETTE_STANDARD
+    pal_img = Image.new("P", (1, 1))
+    flat: List[int] = []
+    for r, g, b in palette:
+        flat.extend((r, g, b))
+    pal_img.putpalette(flat)
+    return pal_img
+
+
+def render_e6_indexed(
+    item: Dict[str, Any],
+    orientation: str = "landscape",
+    palette_mode: str = "calibrated",
+    font_path: Optional[Path] = None,
+    saturation: float = 1.20,
+    contrast: float = 1.05,
+    sharpness: float = 1.10,
+    crop_mode: str = "cover",
+    text_threshold: int = 165,
+) -> Image.Image:
+    """
+    渲染并量化为 6 色索引图（PIL mode="P"，索引值严格位于 0..5，对应 E6_HW_INDICES）。
+    - landscape: 返回 800x480
+    - portrait:  返回 480x800（正立方向，方便保存预览图；导出 BIN 时再旋转至 800x480 物理显存方向）
+    """
+    if orientation not in VALID_ORIENTATIONS:
+        raise ValueError(f"不支持的方向: {orientation}，应为 {VALID_ORIENTATIONS}")
+
+    if orientation == "landscape":
+        canvas_w, canvas_h = EPD_WIDTH, EPD_HEIGHT
+        text_h = 84
+    else:
+        canvas_w, canvas_h = EPD_HEIGHT, EPD_WIDTH
+        text_h = 100
+
+    photo_h = canvas_h - text_h
+
+    img_path = Path(item["path"])
+    if not img_path.exists():
+        raise RuntimeError(f"图片不存在: {img_path}")
+
+    with Image.open(img_path) as raw_img:
+        photo = ImageOps.exif_transpose(raw_img).convert("RGB")
+
+    photo_fitted = _fit_photo_to_area(photo, canvas_w, photo_h, crop_mode=crop_mode)
+    photo_enhanced = _enhance_photo(
+        photo_fitted,
+        saturation=saturation,
+        contrast=contrast,
+        sharpness=sharpness,
+    )
+
+    # 1) 仅对照片区域执行 C 级 Floyd-Steinberg 六色抖动
+    pal_img = _build_palette_image(palette_mode)
+    photo_q = photo_enhanced.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
+
+    # 2) 底部文字栏纯黑白锐利量化（0=黑，1=白），杜绝彩色噪点
+    resolved_font = resolve_font_path(font_path)
+    text_bar_l = _render_text_bar_l(item, canvas_w, text_h, orientation, resolved_font)
+    # 灰度 < text_threshold -> 0(黑)，否则 -> 1(白)
+    lut = [0 if v < text_threshold else 1 for v in range(256)]
+    text_bar_idx = text_bar_l.point(lut, mode="P")
+    text_bar_idx.putpalette(pal_img.getpalette())
+
+    # 3) 拼接到最终 P 模式索引图
+    canvas_p = Image.new("P", (canvas_w, canvas_h), color=1)
+    canvas_p.putpalette(pal_img.getpalette())
+    canvas_p.paste(photo_q, (0, 0))
+    canvas_p.paste(text_bar_idx, (0, photo_h))
+    return canvas_p
+
+
+def indexed_to_preview_rgb(indexed_img: Image.Image, palette_mode: str = "calibrated") -> Image.Image:
+    """将 0..5 索引图转为 RGB 预览图。"""
+    pal_img = _build_palette_image(palette_mode)
+    out = indexed_img.copy()
+    out.putpalette(pal_img.getpalette())
+    return out.convert("RGB")
+
+
+def pack_e6_4bpp(indexed_img: Image.Image) -> bytes:
+    """
+    将 0..5 六色索引图打包为 Waveshare epd7in3e 硬件所需的 4bpp 显存数据（192,000 字节）：
+    - 若输入为竖屏 (480x800)，自动逆时针旋转 90° 至物理面板方向 (800x480)（与官方 epd7in3e.py 一致）
+    - 高半字节为左像素，低半字节为右像素：(hw0 << 4) | hw1
+    - 仅输出合法硬件索引 {0, 1, 2, 3, 5, 6}
+    """
+    w, h = indexed_img.size
+    if (w, h) == (EPD_WIDTH, EPD_HEIGHT):
+        panel_img = indexed_img
+    elif (w, h) == (EPD_HEIGHT, EPD_WIDTH):
+        panel_img = indexed_img.rotate(90, expand=True)
+    else:
+        raise RuntimeError(f"非法尺寸 {indexed_img.size}，应为 {(EPD_WIDTH, EPD_HEIGHT)} 或 {(EPD_HEIGHT, EPD_WIDTH)}")
+
+    if panel_img.mode != "P":
+        raise RuntimeError(f"pack_e6_4bpp 需要 mode='P' 索引图，当前为 {panel_img.mode}")
+
+    raw_idx = panel_img.tobytes()
+    hw_map = bytes(E6_HW_INDICES)
+    # 映射到硬件 nibble 值（0,1,2,3,5,6）
+    mapped = bytes(hw_map[b] if b < 6 else 1 for b in raw_idx)
+
+    # 每 2 像素打包成 1 字节，高半字节在前
+    evens = mapped[0::2]
+    odds = mapped[1::2]
+    packed = bytes((a << 4) | b for a, b in zip(evens, odds))
+    if len(packed) != EPD_4BPP_BYTES:
+        raise RuntimeError(f"打包长度异常: {len(packed)} != {EPD_4BPP_BYTES}")
+    return packed
+
+
+def rotate_4bpp_180(raw_4bpp: bytes) -> bytes:
+    """
+    对 800x480 4bpp 显存数据执行精确 180° 旋转（<1ms）：
+    字节整体反转 + 单字节高低半字节互换。
+    """
+    if len(raw_4bpp) != EPD_4BPP_BYTES:
+        raise ValueError(f"4bpp 数据长度必须为 {EPD_4BPP_BYTES}，当前 {len(raw_4bpp)}")
+    return raw_4bpp[::-1].translate(_SWAP_NIBBLE_TABLE)
+
+
+def decode_4bpp_to_rgb(raw_4bpp: bytes, palette_mode: str = "calibrated") -> Image.Image:
+    """将 192,000 字节 4bpp BIN 反向还原为 800x480 RGB 图像（供仿真器与单测验证）。"""
+    if len(raw_4bpp) != EPD_4BPP_BYTES:
+        raise ValueError(f"4bpp 数据长度必须为 {EPD_4BPP_BYTES}，当前 {len(raw_4bpp)}")
+
+    color_map = HW_INDEX_TO_RGB_CALIBRATED if palette_mode == "calibrated" else HW_INDEX_TO_RGB_STANDARD
+    rgb_bytes = bytearray(EPD_WIDTH * EPD_HEIGHT * 3)
+    pos = 0
+    for byte in raw_4bpp:
+        hi = (byte >> 4) & 0x0F
+        lo = byte & 0x0F
+        r0, g0, b0 = color_map.get(hi, (255, 255, 255))
+        r1, g1, b1 = color_map.get(lo, (255, 255, 255))
+        rgb_bytes[pos] = r0
+        rgb_bytes[pos + 1] = g0
+        rgb_bytes[pos + 2] = b0
+        rgb_bytes[pos + 3] = r1
+        rgb_bytes[pos + 4] = g1
+        rgb_bytes[pos + 5] = b1
+        pos += 6
+    return Image.frombytes("RGB", (EPD_WIDTH, EPD_HEIGHT), bytes(rgb_bytes))
+
+
+# ========== 批量导出主流程 ==========
+
+def render_daily_batch(
+    today: Optional[dt.date] = None,
+    orientations: Optional[Sequence[str]] = None,
+    count: Optional[int] = None,
+    palette_mode: Optional[str] = None,
+    db_path: Optional[Path] = None,
+    output_root: Optional[Path] = None,
+    font_path: Optional[Path] = None,
+    rng: Optional[random.Random] = None,
+) -> Dict[str, Any]:
+    rc = get_runtime_config()
+    target_date = today or dt.date.today()
+    target_orientations = list(orientations) if orientations else rc["render_orientations"]
+    target_count = count if count is not None else rc["daily_photo_quantity"]
+    target_palette = palette_mode or rc["palette_mode"]
+    target_db = db_path or rc["db_path"]
+    target_out_base = (output_root or rc["bin_output_dir"]) / "73e"
+    target_font = font_path if font_path is not None else rc["font_path"]
+
+    items = load_sim_rows(target_db)
+    if not items:
+        raise SystemExit("没有可用照片（exif_json 为空或解析失败）。")
+
+    photos, info = choose_photos_for_today(
+        items,
+        target_date,
+        count=target_count,
+        memory_threshold=rc["memory_threshold"],
+        rng=rng,
+    )
+    if not photos:
+        raise SystemExit("选片结果为空。")
+
+    target_out_base.mkdir(parents=True, exist_ok=True)
+
+    meta_photos: List[Dict[str, Any]] = []
+    for idx, chosen in enumerate(photos):
+        entry: Dict[str, Any] = {
+            "index": idx,
+            "date": chosen["date"],
+            "md": chosen["md"],
+            "memory": chosen["memory"],
+            "city": chosen.get("city", ""),
+            "side": chosen.get("side", ""),
+            "files": {},
+        }
+        meta_photos.append(entry)
+
+    for orient in target_orientations:
+        if orient not in VALID_ORIENTATIONS:
+            continue
+        orient_dir = target_out_base / orient
+        orient_dir.mkdir(parents=True, exist_ok=True)
+
+        for idx, chosen in enumerate(photos):
+            indexed_img = render_e6_indexed(
+                chosen,
+                orientation=orient,
+                palette_mode=target_palette,
+                font_path=target_font,
+                saturation=rc["saturation"],
+                contrast=rc["contrast"],
+                sharpness=rc["sharpness"],
+                crop_mode=rc["crop_mode"],
+            )
+            preview_rgb = indexed_to_preview_rgb(indexed_img, palette_mode=target_palette)
+            bin_data = pack_e6_4bpp(indexed_img)
+
+            bin_path = orient_dir / f"photo_{idx}.bin"
+            png_path = orient_dir / f"photo_{idx}.png"
+            bin_path.write_bytes(bin_data)
+            preview_rgb.save(png_path, format="PNG")
+
+            sha = hashlib.sha256(bin_data).hexdigest()
+            meta_photos[idx]["files"][orient] = {
+                "bin": f"{orient}/photo_{idx}.bin",
+                "png": f"{orient}/photo_{idx}.png",
+                "size": len(bin_data),
+                "sha256": sha,
+            }
+            print(f"[OK-73e][{orient}] photo_{idx}: {chosen['date']} | sha256={sha[:12]} | {len(bin_data)}B")
+
+        first_bin = orient_dir / "photo_0.bin"
+        first_png = orient_dir / "photo_0.png"
+        if first_bin.exists():
+            shutil.copyfile(first_bin, orient_dir / "latest.bin")
+        if first_png.exists():
+            shutil.copyfile(first_png, orient_dir / "preview.png")
+
+    meta: Dict[str, Any] = {
+        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "target_date": target_date.isoformat(),
+        "default_orientation": rc["default_orientation"],
+        "orientations": target_orientations,
+        "palette_mode": target_palette,
+        "count": len(photos),
+        "selection_info": info,
+        "photos": meta_photos,
+    }
+    meta_path = target_out_base / "meta.json"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[OK-73e] 已写入元数据: {meta_path}")
+    return meta
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="InkTime 7.3 寸 E6 六色墨水屏每日渲染脚本")
+    parser.add_argument(
+        "--orientation",
+        choices=("landscape", "portrait", "both"),
+        default=None,
+        help="渲染方向：landscape(800x480)、portrait(480x800) 或 both（默认读取 config.py）",
+    )
+    parser.add_argument(
+        "--date",
+        default=None,
+        help="指定渲染日期 YYYY-MM-DD（默认今天）",
+    )
+    parser.add_argument(
+        "--count",
+        type=int,
+        default=None,
+        help="挑选照片数量（默认读取 config.py 的 DAILY_PHOTO_QUANTITY）",
+    )
+    parser.add_argument(
+        "--palette",
+        choices=("calibrated", "standard"),
+        default=None,
+        help="E6 色板模式：calibrated 或 standard",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    today = dt.date.fromisoformat(args.date) if args.date else dt.date.today()
+    if args.orientation == "both":
+        orientations: Optional[Sequence[str]] = ("landscape", "portrait")
+    elif args.orientation in VALID_ORIENTATIONS:
+        orientations = (args.orientation,)
+    else:
+        orientations = None
+
+    render_daily_batch(
+        today=today,
+        orientations=orientations,
+        count=args.count,
+        palette_mode=args.palette,
+    )
+
+
+if __name__ == "__main__":
+    main()

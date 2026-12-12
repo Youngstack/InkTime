@@ -1,0 +1,17 @@
+[Unit]
+Description=InkTime PhotoPainter Local Web Control Panel (:8088)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__INSTALL_DIR__
+ExecStart=__PYTHON_BIN__ -m rpi_photopainter.web_panel
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

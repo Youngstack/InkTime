@@ -12,6 +12,7 @@ import html
 import config as cfg
 from io import BytesIO
 import render_daily_photo as rdp
+import render_daily_photo_73e as rdp73e
 
 ROOT_DIR = Path(__file__).resolve().parent
 
@@ -1385,25 +1386,35 @@ def build_simulator_html(sim_rows, selected_img: str = ""):
   <div class="container">
     <a class="back" href="/review">← 返回 Review</a>
     <h1>墨水屏渲染效果预览</h1>
-    <div class="subtitle">
-      屏幕尺寸：480 x 800&nbsp;&nbsp;
-      <span style="display:inline-flex; gap:6px; vertical-align:middle;">
-        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#000;border:1px solid rgba(255,255,255,0.70);"></span>
-        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#fff;border:1px solid rgba(255,255,255,0.45);"></span>
-        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#c80000;border:1px solid rgba(255,255,255,0.18);"></span>
-        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#e0b400;border:1px solid rgba(255,255,255,0.18);"></span>
+    <div class="subtitle" id="simSubtitle">
+      屏幕尺寸：800 x 480（7.3" E6 六色）&nbsp;&nbsp;
+      <span id="simSwatches" style="display:inline-flex; gap:6px; vertical-align:middle;">
+        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#191e21;border:1px solid rgba(255,255,255,0.70);"></span>
+        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#e8e8e8;border:1px solid rgba(255,255,255,0.45);"></span>
+        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#efde44;border:1px solid rgba(255,255,255,0.18);"></span>
+        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#b21318;border:1px solid rgba(255,255,255,0.18);"></span>
+        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#2157ba;border:1px solid rgba(255,255,255,0.18);"></span>
+        <span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#125f20;border:1px solid rgba(255,255,255,0.18);"></span>
       </span>
     </div>
 
     <div class="controls">
       <button type="button" id="rerollBtn">同一天换一张</button>
+      <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--muted);">
+        屏幕模式：
+        <select id="simModeSelect" style="padding:7px 10px; font-size:13px; color:var(--text); background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.16); border-radius:10px;">
+          <option value="73e_landscape" selected>7.3" E6 六色 · 横屏 (800×480)</option>
+          <option value="73e_portrait">7.3" E6 六色 · 竖屏 (480×800)</option>
+          <option value="4c_portrait">原版 7.3" 四色 · 竖屏 (480×800)</option>
+        </select>
+      </label>
     </div>
 
     <div class="status" id="statusLine"></div>
 
     <div class="preview-wrap">
       <div class="canvas-box">
-        <canvas id="previewCanvas" width="480" height="800"></canvas>
+        <canvas id="previewCanvas" width="800" height="480"></canvas>
       </div>
 
       <div class="meta-box">
@@ -1729,6 +1740,33 @@ def build_simulator_html(sim_rows, selected_img: str = ""):
       fieldExifJson.textContent = safeText(photo.exif_json);
     }}
 
+    const simModeSelect = document.getElementById('simModeSelect');
+    const simSubtitle = document.getElementById('simSubtitle');
+
+    function updateSimModeHeader(mode) {{
+      if (!simSubtitle) return;
+      if (mode === '4c_portrait') {{
+        simSubtitle.innerHTML = '屏幕尺寸：480 x 800（原版 7.3" 四色）&nbsp;&nbsp;'
+          + '<span style="display:inline-flex; gap:6px; vertical-align:middle;">'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#000;border:1px solid rgba(255,255,255,0.70);"></span>'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#fff;border:1px solid rgba(255,255,255,0.45);"></span>'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#c80000;border:1px solid rgba(255,255,255,0.18);"></span>'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#e0b400;border:1px solid rgba(255,255,255,0.18);"></span>'
+          + '</span>';
+      }} else {{
+        const sizeTxt = (mode === '73e_portrait') ? '480 x 800（7.3" E6 六色竖屏）' : '800 x 480（7.3" E6 六色横屏）';
+        simSubtitle.innerHTML = '屏幕尺寸：' + sizeTxt + '&nbsp;&nbsp;'
+          + '<span style="display:inline-flex; gap:6px; vertical-align:middle;">'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#191e21;border:1px solid rgba(255,255,255,0.70);"></span>'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#e8e8e8;border:1px solid rgba(255,255,255,0.45);"></span>'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#efde44;border:1px solid rgba(255,255,255,0.18);"></span>'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#b21318;border:1px solid rgba(255,255,255,0.18);"></span>'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#2157ba;border:1px solid rgba(255,255,255,0.18);"></span>'
+          + '<span style="width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:#125f20;border:1px solid rgba(255,255,255,0.18);"></span>'
+          + '</span>';
+      }}
+    }}
+
     function drawPreview(photo) {{
       if (!photo) {{
         statusLine.textContent = '未指定照片。请从 /review 点击某张照片进入模拟器。';
@@ -1736,24 +1774,30 @@ def build_simulator_html(sim_rows, selected_img: str = ""):
       }}
 
       statusLine.textContent = ''; // 正常情况不显示废话
+      const mode = simModeSelect ? simModeSelect.value : '73e_landscape';
+      updateSimModeHeader(mode);
 
-      canvas.width = 480;
-      canvas.height = 800;
+      const targetW = (mode === '73e_landscape') ? 800 : 480;
+      const targetH = (mode === '73e_landscape') ? 480 : 800;
+      canvas.width = targetW;
+      canvas.height = targetH;
 
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       const img = new Image();
       img.onload = function() {{
-          canvas.width = 480;
-          canvas.height = 800;
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, 480, 800);
+          const w = img.naturalWidth || targetW;
+          const h = img.naturalHeight || targetH;
+          canvas.width = w;
+          canvas.height = h;
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
         }};
       img.onerror = function() {{
         statusLine.textContent = '图片加载失败：' + photo.path;
       }};
-      img.src = '/sim_render?img=' + encodeURIComponent(photo.path);
+      img.src = '/sim_render?img=' + encodeURIComponent(photo.path) + '&mode=' + encodeURIComponent(mode);
     }}
 
     function pickPhotoFromDate(date) {{
@@ -1841,6 +1885,11 @@ def build_simulator_html(sim_rows, selected_img: str = ""):
     }}
 
     document.getElementById('rerollBtn').addEventListener('click', onRerollSameDay);
+    if (simModeSelect) {{
+      simModeSelect.addEventListener('change', function () {{
+        if (currentPhoto) drawPreview(currentPhoto);
+      }});
+    }}
 
     // 默认进入：如果从 review 点进来，则显示该照片；否则提示用户从 review 进入
     const initPhoto = findSelectedPhoto();
@@ -1975,9 +2024,29 @@ def sim_render():
             "city": "",
         }
 
+    mode = (request.args.get("mode", "") or "73e_landscape").strip().lower()
+    palette_mode = (request.args.get("palette", "") or str(getattr(cfg, "E6_PALETTE_MODE", "calibrated") or "calibrated")).strip().lower()
+    if palette_mode not in ("calibrated", "standard"):
+        palette_mode = "calibrated"
+
     try:
-        img = rdp.render_image(meta)
-        img_dithered = rdp.apply_four_color_dither(img)
+        if mode in ("73e_landscape", "73e_portrait"):
+            orient = "landscape" if mode == "73e_landscape" else "portrait"
+            rc = rdp73e.get_runtime_config()
+            idx_img = rdp73e.render_e6_indexed(
+                meta,
+                orientation=orient,
+                palette_mode=palette_mode,
+                font_path=rc["font_path"],
+                saturation=rc["saturation"],
+                contrast=rc["contrast"],
+                sharpness=rc["sharpness"],
+                crop_mode=rc["crop_mode"],
+            )
+            img_dithered = rdp73e.indexed_to_preview_rgb(idx_img, palette_mode=palette_mode)
+        else:
+            img = rdp.render_image(meta)
+            img_dithered = rdp.apply_four_color_dither(img)
 
         bio = BytesIO()
         img_dithered.save(bio, format="PNG")
@@ -2009,6 +2078,62 @@ def esp_preview(key: str):
     if key != DOWNLOAD_KEY:
         abort(404)
     p = BIN_OUTPUT_DIR / "preview.png"
+    return _send_static_file(p)
+
+
+# --------------------------
+# Waveshare RPi Zero PhotoPainter (7.3" E6) 下载接口
+# --------------------------
+
+@app.get("/static/inktime/<key>/73e/meta.json")
+def rpi_73e_meta(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    p = BIN_OUTPUT_DIR / "73e" / "meta.json"
+    return _send_static_file(p)
+
+
+@app.get("/static/inktime/<key>/73e/<orientation>/photo_<int:idx>.bin")
+def rpi_73e_photo_bin(key: str, orientation: str, idx: int):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    if orientation not in rdp73e.VALID_ORIENTATIONS:
+        abort(404)
+    if idx < 0 or idx >= DAILY_PHOTO_QUANTITY:
+        abort(404)
+    p = BIN_OUTPUT_DIR / "73e" / orientation / f"photo_{idx}.bin"
+    return _send_static_file(p)
+
+
+@app.get("/static/inktime/<key>/73e/<orientation>/photo_<int:idx>.png")
+def rpi_73e_photo_png(key: str, orientation: str, idx: int):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    if orientation not in rdp73e.VALID_ORIENTATIONS:
+        abort(404)
+    if idx < 0 or idx >= DAILY_PHOTO_QUANTITY:
+        abort(404)
+    p = BIN_OUTPUT_DIR / "73e" / orientation / f"photo_{idx}.png"
+    return _send_static_file(p)
+
+
+@app.get("/static/inktime/<key>/73e/<orientation>/latest.bin")
+def rpi_73e_latest_bin(key: str, orientation: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    if orientation not in rdp73e.VALID_ORIENTATIONS:
+        abort(404)
+    p = BIN_OUTPUT_DIR / "73e" / orientation / "latest.bin"
+    return _send_static_file(p)
+
+
+@app.get("/static/inktime/<key>/73e/<orientation>/preview.png")
+def rpi_73e_preview_png(key: str, orientation: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    if orientation not in rdp73e.VALID_ORIENTATIONS:
+        abort(404)
+    p = BIN_OUTPUT_DIR / "73e" / orientation / "preview.png"
     return _send_static_file(p)
 
 

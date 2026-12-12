@@ -1,5 +1,7 @@
 # InkTime · 墨水屏回忆相框
 
+**中文** | [English](README.en.md)
+
 <p align="left">
   <img src="esp32/InkTime.jpeg" width="80%">
 </p>
@@ -8,10 +10,10 @@ InkTime 是一个「拉回你相册里的记忆」的墨水屏电子相框项目
 
 它不会随机展示照片，也不是简单的按时间轴播放，而是：
 
-- 用 AI 理解每一张照片在"“"拍什么"
-- 给照片按照"值得回忆度"、"美观度"打分
+- 用 AI 理解每一张照片在「拍什么」
+- 给照片按照「值得回忆度」、「美观度」打分
 - 写一句灵光一现的旁白文案
-- 每天从"历史上的今天"里选出**最值得被再次看到的照片**
+- 每天从「历史上的今天」里选出**最值得被再次看到的照片**
 - 推送到 ESP32 墨水屏上展示
 
 ---
@@ -44,12 +46,12 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2）安装 exiftool （可选）
-InkTime 可以在不装 exiftool的情况下运行，但不一定能完整地获取 EXIF 中的 GPS 信息。
+### 2）安装 exiftool（可选）
+InkTime 可以在不装 exiftool 的情况下运行，但不一定能完整地获取 EXIF 中的 GPS 信息。
 
 建议使用 exiftool 获取 GPS 信息：  
 
-MacOS(Homebrew): ```brew install exiftool```  
+macOS(Homebrew): ```brew install exiftool```  
 Linux: ```sudo apt-get install -y libimage-exiftool-perl```
 
 ### 3) 配置 config.py
@@ -59,11 +61,11 @@ vi config.py
 ```
 必须配置以下字段：  
 照片库路径 ```IMAGE_DIR```  
-VLM 模型接口 ```API_URL``` ```MODEL_NAME```  
+VLM 模型接口 ```API_CHANNELS```  
 InkTime 使用 OpenAI 接口（LM Studio / 其它兼容服务均可）。
 
-为防止照片隐私泄露，建议修改```DOWNLOAD_KEY```，为 ESP32 下载路径加一个随机前缀作为密钥。   
-同时，请同步修改```esp32/ink-display-7C-photo/ink-display-7C-photo.ino```固件中的```DAILY_PHOTO_PATH_PREFIX```字段。  
+为防止照片隐私泄露，建议修改 ```DOWNLOAD_KEY```，为 ESP32 下载路径加一个随机前缀作为密钥。   
+同时，请同步修改 ```esp32/ink-display-7C-photo/ink-display-7C-photo.ino``` 固件中的 ```DAILY_PHOTO_PATH_PREFIX``` 字段。  
 注意，这不是“加密”，只是一个简单的验证路径口令。公网部署建议加 HTTPS/反代鉴权，或只允许内网访问。
 
 ## 分析照片
@@ -82,7 +84,7 @@ InkTime 使用 OpenAI 接口（LM Studio / 其它兼容服务均可）。
 - 值得回忆度 / 画面美观度评分
 - 一句话文案
 
-图片数据会保存在```photos.db```中（SQLite数据库）。
+图片数据会保存在 ```photos.db``` 中（SQLite 数据库）。
 
 请自行修改```analyze_photos.py```中的提示词，以调整模型的评价标准和文案风格。
 
@@ -90,7 +92,20 @@ InkTime 使用 OpenAI 接口（LM Studio / 其它兼容服务均可）。
 
 *请根据你拥有的算力选择合适的模型，作者使用的 qwen3-vl-30b 已经能取得相当不错的文案。*
 
-## 为 ESP32 渲染"历史上的今天"照片
+常用参数：
+
+```bash
+python3 analyze_photos.py -j 4
+python3 analyze_photos.py --debug
+python3 analyze_photos.py --cache
+```
+
+- ```-j```, ```--concurrency```：并发处理线程数，默认 `1`。本地模型或多渠道接口吞吐足够时可适当调大。
+- ```--debug```：请求失败时打印请求体和响应体，便于排查接口兼容性或返回格式问题。
+- ```--cache```：使用上次缓存过的相册文件列表，可防止每次跑模型都重复扫描相册目录。仅在相册首次全量分析时打开，勿在生产环境中使用，否则相册新增照片不会被发现，已删除的照片也不会从数据库中清除。
+
+
+## 为 ESP32 渲染「历史上的今天」照片
 执行：
 
 ```python3 render_daily_photo.py```
@@ -107,7 +122,7 @@ Server 将提供一个简明的可视化前端，用于查看已处理照片的�
 
 ```http://127.0.0.1:8765/review```
 
-程序跑通后，建议在```config.py```中关闭WebUI，仅保留 ESP32 下载接口。
+程序跑通后，建议在 ```config.py``` 中关闭 WebUI，仅保留 ESP32 下载接口。
 
 ## 服务器部署与定时任务示例（可选）
 
@@ -151,7 +166,7 @@ sudo -u inktime crontab -e
 0 5 * * * /path/to/InkTime/scripts/daily_render.sh
 ```
 
-在 ```logs/render.log```可查看日志。
+在 ```logs/render.log``` 可查看日志。
 
 ---
 
@@ -166,7 +181,7 @@ sudo -u inktime crontab -e
 本项目使用 7.3 寸四色墨水屏，型号为 EL073TS3（49-pin）。使用 GxEPD2 库驱动（GxEPD2_730c_GDEY073D46）。  
 其它尺寸、型号请自行参照 GxEPD2 库中的硬件支持列表修改构造函数。
 #### 墨水屏转接板
-本项目使用 B 站"记得带马扎"制作的七色 EPD 墨水屏转接板（49-pin）。  
+本项目使用 B 站「记得带马扎」制作的七色 EPD 墨水屏转接板（49-pin）。  
 但市面上的大部分 24-pin 墨水屏搭配 SPI 转接板亦可兼容。
 
 #### 引脚定义
@@ -208,10 +223,10 @@ SW3 / SW4: 备用 GPIO，以防未来需要添加的功能。如无需要，可�
 2. 选择开发板：ESP32-S3（必须开启 PSRAM）。
 3. 安装依赖库：
    - `GxEPD2`
-4. 打开并编译/烧录 `ink-display-7C.ino`。
+4. 打开并编译/烧录 `esp32/ink-display-7C-photo/ink-display-7C-photo.ino`。
 
-### 自定义字体(可选)
-如需使用自定义中文字体，可放入 ```resource/fonts/``` 中，并在```config.py```中声明。
+### 自定义字体（可选）
+如需使用自定义中文字体，可放入 ```resource/fonts/``` 中，并在 ```config.py``` 中声明。
 
 ## 首次配置
 
@@ -238,3 +253,13 @@ SW3 / SW4: 备用 GPIO，以防未来需要添加的功能。如无需要，可�
 - 项目中的离线中文城市名索引，基于 GeoNames 数据制作：  
 GeoNames © GeoNames contributors, CC BY 4.0  
 https://www.geonames.org/
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=dai-hongtao%2FInkTime&type=timeline&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=dai-hongtao/InkTime&type=timeline&theme=dark&legend=top-left&sealed_token=HAI4jmHzHVGv8Uh0H_8VWsV5YN3XWswbvR7vPn2uIU6XrZ5W-5rk1eIRv89n40g4u7dMavrdOkLqmVFXdZ0km-oO5vbUivWBRMph0-5SwHSSRLgU3fNSy-4bsdH_PAxghBvJtfdiuGi-xLOf6gAkRMPN2RBglC3yWuVznpKfeLMlDyEssMMMC_JWlc-Y" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=dai-hongtao/InkTime&type=timeline&legend=top-left&sealed_token=HAI4jmHzHVGv8Uh0H_8VWsV5YN3XWswbvR7vPn2uIU6XrZ5W-5rk1eIRv89n40g4u7dMavrdOkLqmVFXdZ0km-oO5vbUivWBRMph0-5SwHSSRLgU3fNSy-4bsdH_PAxghBvJtfdiuGi-xLOf6gAkRMPN2RBglC3yWuVznpKfeLMlDyEssMMMC_JWlc-Y" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=dai-hongtao/InkTime&type=timeline&legend=top-left&sealed_token=HAI4jmHzHVGv8Uh0H_8VWsV5YN3XWswbvR7vPn2uIU6XrZ5W-5rk1eIRv89n40g4u7dMavrdOkLqmVFXdZ0km-oO5vbUivWBRMph0-5SwHSSRLgU3fNSy-4bsdH_PAxghBvJtfdiuGi-xLOf6gAkRMPN2RBglC3yWuVznpKfeLMlDyEssMMMC_JWlc-Y" />
+ </picture>
+</a>

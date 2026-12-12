@@ -1,0 +1,16 @@
+[Unit]
+Description=InkTime PhotoPainter INA219 UPS Low-Battery Protection Daemon
+After=multi-user.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__INSTALL_DIR__
+ExecStart=__PYTHON_BIN__ -m rpi_photopainter.hardware.ups_ina219 --daemon
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

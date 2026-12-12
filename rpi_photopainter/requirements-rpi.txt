@@ -1,0 +1,8 @@
+# Waveshare RPi Zero PhotoPainter 端轻量依赖
+# 建议通过 deploy/install_rpi.sh 安装（利用 apt 预编译包 + --system-site-packages，避免在 Zero 2 W 上编译耗时）
+Pillow>=10.0.0
+requests>=2.31.0
+Flask>=3.0.0
+spidev>=3.6
+gpiozero>=2.0
+smbus2>=0.4.3

@@ -4,16 +4,31 @@ IMAGE_DIR = "./test"
 # 数据库路径（建议保持默认）
 DB_PATH = "./photos.db"
 
-# VLM 模型接口（如 LM Studio）
-API_URL = "http://127.0.0.1:1234/v1/chat/completions"
-MODEL_NAME = "qwen3-vl-32b-instruct"
-API_KEY = ""
+# VLM 渠道列表（按优先级从高到低排列）
+# 当某个渠道返回 429 时，自动尝试下一个渠道
+API_CHANNELS = [
+    {
+        "api_url":    "http://127.0.0.1:1234/v1/chat/completions",
+        "api_key":    "",
+        "model_name": "qwen3-vl-32b-instruct",
+    },
+    # 可以添加更多渠道，例如：
+    # {
+    #     "api_url":    "https://other-provider.com/v1/chat/completions",
+    #     "api_key":    "sk-xxxxxxxx",
+    #     "model_name": "qwen-vl-plus",
+    # },
+]
 
 # 每次最多处理多少张的图片
 BATCH_LIMIT = None
 
 # 请求超时时间（秒）
 TIMEOUT = 600
+
+# 某个渠道失败后，临时降低其优先级的冷却时间（秒）
+# 例如 A 失败、B 成功后，在冷却期内后续照片会优先从 B 开始请求
+CHANNEL_FAILOVER_COOLDOWN_SEC = 300
 
 # 为防止照片隐私泄露，建议为 ESP32 下载路径加一个随机前缀作为密钥
 # 前缀修改后，请同步修改 esp32/ink-display-7C-photo/ink-display-7C-photo.ino 固件中的 DAILY_PHOTO_PATH_PREFIX 字段）
@@ -52,3 +67,24 @@ MEMORY_THRESHOLD = 70.0
 
 # 每日挑选的照片数量
 DAILY_PHOTO_QUANTITY = 5
+
+# =========================================================
+# Waveshare RPi Zero PhotoPainter (7.3" E6 六色墨水屏) 配置
+# =========================================================
+# 默认摆放方向："landscape"（横屏 800x480）或 "portrait"（竖屏 480x800）
+E6_DEFAULT_ORIENTATION = "landscape"
+
+# 每日渲染生成的方向列表：默认同时渲染横竖两版，方便树莓派端一键无感切换
+E6_RENDER_ORIENTATIONS = ["landscape", "portrait"]
+
+# E6 抖动调色板模式："calibrated"（按 E6 实测色值校准，照片观感更自然）或 "standard"（标准六色）
+E6_PALETTE_MODE = "calibrated"
+
+# 照片区域预处理参数（仅作用于照片，不影响底部黑白文字清晰度）
+E6_SATURATION = 1.20
+E6_CONTRAST = 1.05
+E6_SHARPNESS = 1.10
+
+# 照片裁剪模式："cover"（铺满居中裁剪，无黑边）或 "contain"（完整留白展示）
+E6_CROP_MODE = "cover"
+
