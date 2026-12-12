@@ -99,8 +99,9 @@ nano rpi_photopainter/client_config.json
 
 ### 方式 A：手机/电脑浏览器控制面板（推荐）
 打开浏览器访问：`http://<树莓派IP>:8088/`
-- **一键切换横/竖屏**：自动持久化配置并立即用同一张照片按新方向刷新墨水屏
-- **换下一张今日照片** / **强制重新拉取刷新** / **翻转 180°** / **清屏保养**
+- **全库随机换一张**：请求服务端从全部已分析相册里随机抽取一张近期未重复的照片实时渲染并上屏（横/竖屏双版本同步生成）
+- **一键切换横/竖屏**：自动持久化配置并立即用同一张照片（含当前随机照片）按新方向刷新墨水屏
+- **换下一张今日精选** / **强制刷新今日精选** / **翻转 180°** / **清屏保养**
 - **实时查看**当前上屏预览图、INA219 电池电量/充放电功率、DS3231 RTC 状态
 
 ### 方式 B：命令行快捷操作
@@ -109,6 +110,9 @@ PY=/home/pi/InkTime/venv-rpi/bin/python
 
 # 立即刷新（默认横屏 800x480）
 $PY -m rpi_photopainter.inktime_client refresh --force
+
+# 从服务端全库随机抽一张近期未看过的照片并立即刷屏
+$PY -m rpi_photopainter.inktime_client random
 
 # 一键切换横屏 <-> 竖屏并立即刷屏
 $PY -m rpi_photopainter.inktime_client toggle-orientation
@@ -120,7 +124,7 @@ $PY -m rpi_photopainter.inktime_client set-orientation portrait
 # 一键翻转 180°（相框倒放/改电源线出线方向时使用）
 $PY -m rpi_photopainter.inktime_client toggle-rotate180
 
-# 换下一张今日照片
+# 换下一张今日精选照片
 $PY -m rpi_photopainter.inktime_client next
 
 # 查看综合状态（配置 + 电池 + RTC + 最近刷新）

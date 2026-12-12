@@ -19,6 +19,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import random
 import shutil
 import sqlite3
@@ -759,6 +760,158 @@ def render_daily_batch(
     meta_path = target_out_base / "meta.json"
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[OK-73e] 已写入元数据: {meta_path}")
+    return meta
+
+
+def compute_photo_id(path_str: str) -> str:
+    """为照片路径生成稳定短 ID（不向客户端暴露服务端原始文件系统路径）。"""
+    return hashlib.sha256(str(path_str).encode("utf-8")).hexdigest()[:12]
+
+
+def load_library_rows(db_path: Path) -> List[Dict[str, Any]]:
+    """加载数据库中全部已分析且本地文件存在的照片（用于全库随机抽片，不限制必须有 EXIF 日期）。"""
+    if not db_path.exists():
+        raise FileNotFoundError(f"找不到数据库文件: {db_path}")
+
+    conn = sqlite3.connect(db_path)
+    c = conn.cursor()
+    rows = c.execute(
+        """
+        SELECT path,
+               exif_json,
+               side_caption,
+               memory_score,
+               exif_gps_lat,
+               exif_gps_lon,
+               exif_city
+        FROM photo_scores
+        WHERE path IS NOT NULL AND path != ''
+        """
+    ).fetchall()
+    conn.close()
+
+    items: List[Dict[str, Any]] = []
+    for path, exif_json, side_caption, memory_score, gps_lat, gps_lon, exif_city in rows:
+        path_str = str(path)
+        if "screenshot" in path_str.lower():
+            continue
+        if not Path(path_str).is_file():
+            continue
+        date_str = extract_date_from_exif(exif_json)
+        md = ""
+        if date_str:
+            try:
+                _, m, d = map(int, date_str.split("-"))
+                md = f"{m:02d}-{d:02d}"
+            except Exception:
+                md = ""
+        items.append(
+            {
+                "photo_id": compute_photo_id(path_str),
+                "path": path_str,
+                "date": date_str,
+                "md": md,
+                "side": side_caption or "",
+                "memory": float(memory_score) if memory_score is not None else -1.0,
+                "lat": gps_lat,
+                "lon": gps_lon,
+                "city": exif_city or "",
+            }
+        )
+    return items
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def render_random_photo_on_demand(
+    exclude_ids: Optional[Sequence[str]] = None,
+    orientations: Optional[Sequence[str]] = None,
+    palette_mode: Optional[str] = None,
+    db_path: Optional[Path] = None,
+    output_root: Optional[Path] = None,
+    font_path: Optional[Path] = None,
+    rng: Optional[random.Random] = None,
+) -> Dict[str, Any]:
+    """从全库随机抽取一张未重复照片，实时渲染横/竖双方向 E6 产物到 73e/<orient>/random.{bin,png}。"""
+    rc = get_runtime_config()
+    target_orientations = list(orientations) if orientations else rc["render_orientations"]
+    target_palette = palette_mode or rc["palette_mode"]
+    target_db = db_path or rc["db_path"]
+    target_out_base = (output_root or rc["bin_output_dir"]) / "73e"
+    target_font = font_path if font_path is not None else rc["font_path"]
+    r = rng if rng is not None else random.Random()
+
+    items = load_library_rows(target_db)
+    if not items:
+        raise RuntimeError("数据库中没有可用的已分析照片")
+
+    exclude_list = [str(x).strip() for x in (exclude_ids or []) if str(x).strip()]
+    exclude_set = set(exclude_list)
+
+    candidates = [it for it in items if it["photo_id"] not in exclude_set]
+    if not candidates:
+        # 全部看了一轮后，至少避开刚刚上一张（若全库超过 1 张）
+        last_id = exclude_list[-1] if exclude_list else ""
+        candidates = [it for it in items if it["photo_id"] != last_id] or items
+
+    chosen = r.choice(candidates)
+    target_out_base.mkdir(parents=True, exist_ok=True)
+
+    files_meta: Dict[str, Any] = {}
+    for orient in target_orientations:
+        if orient not in VALID_ORIENTATIONS:
+            continue
+        orient_dir = target_out_base / orient
+        orient_dir.mkdir(parents=True, exist_ok=True)
+
+        indexed_img = render_e6_indexed(
+            chosen,
+            orientation=orient,
+            palette_mode=target_palette,
+            font_path=target_font,
+            saturation=rc["saturation"],
+            contrast=rc["contrast"],
+            sharpness=rc["sharpness"],
+            crop_mode=rc["crop_mode"],
+        )
+        preview_rgb = indexed_to_preview_rgb(indexed_img, palette_mode=target_palette)
+        bin_data = pack_e6_4bpp(indexed_img)
+
+        bin_path = orient_dir / "random.bin"
+        png_path = orient_dir / "random.png"
+        _atomic_write_bytes(bin_path, bin_data)
+        tmp_png = png_path.with_suffix(".png.tmp")
+        preview_rgb.save(tmp_png, format="PNG")
+        os.replace(tmp_png, png_path)
+
+        sha = hashlib.sha256(bin_data).hexdigest()
+        files_meta[orient] = {
+            "bin": f"{orient}/random.bin",
+            "png": f"{orient}/random.png",
+            "size": len(bin_data),
+            "sha256": sha,
+        }
+
+    meta: Dict[str, Any] = {
+        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "mode": "random",
+        "photo_id": chosen["photo_id"],
+        "date": chosen["date"],
+        "md": chosen["md"],
+        "memory": chosen["memory"],
+        "city": chosen.get("city", ""),
+        "side": chosen.get("side", ""),
+        "total_library": len(items),
+        "orientations": target_orientations,
+        "palette_mode": target_palette,
+        "files": files_meta,
+    }
+    meta_path = target_out_base / "random_meta.json"
+    _atomic_write_bytes(meta_path, json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
     return meta
 
 

@@ -105,6 +105,23 @@ class InkTimePhotoPainterClient:
         assert last_err is not None
         raise last_err
 
+    def _http_post_json(self, url: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        timeout = max(float(self.cfg["http_timeout_sec"]), 20.0)
+        retries = int(self.cfg["http_retries"])
+        last_err: Optional[Exception] = None
+        for attempt in range(1, retries + 1):
+            try:
+                resp = requests.post(url, json=payload, timeout=timeout)
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as exc:
+                last_err = exc
+                logger.warning("HTTP POST 失败 (%d/%d) %s: %s", attempt, retries, url, exc)
+                if attempt < retries:
+                    time.sleep(min(2.0 * attempt, 5.0))
+        assert last_err is not None
+        raise last_err
+
     def _fetch_meta(self) -> Tuple[Optional[Dict[str, Any]], bool]:
         """拉取服务端 meta.json；失败时回退读取本地缓存。返回 (meta, from_server)。"""
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -270,6 +287,7 @@ class InkTimePhotoPainterClient:
 
                 state.update(
                     {
+                        "last_mode": "daily",
                         "last_index": chosen_idx,
                         "last_count": count,
                         "last_orientation": orientation,
@@ -287,9 +305,198 @@ class InkTimePhotoPainterClient:
                 return {
                     "refreshed": True,
                     "skipped_unchanged": False,
+                    "mode": "daily",
                     "orientation": orientation,
                     "rotate_180": rotate_180,
                     "index": chosen_idx,
+                    "source": source,
+                    "hash": eff_hash,
+                    "photo": photo_meta,
+                }
+            except Exception as exc:
+                state["last_error"] = str(exc)
+                state["last_checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                save_state(self.state_path, state)
+                raise
+
+    def _cache_random_bin_path(self, orientation: str) -> Path:
+        return self.cache_dir / f"{orientation}_random.bin"
+
+    def _cache_random_png_path(self, orientation: str) -> Path:
+        return self.cache_dir / f"{orientation}_random.png"
+
+    def _fetch_random_bin_and_preview(self, orientation: str) -> Tuple[bytes, str]:
+        """拉取服务端最新按需随机渲染的 random.bin 与 random.png，失败时回退本地随机缓存。"""
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        bin_cache = self._cache_random_bin_path(orientation)
+        png_cache = self._cache_random_png_path(orientation)
+
+        base_url = self._base_73e_url()
+        bin_url = f"{base_url}/{orientation}/random.bin"
+        png_url = f"{base_url}/{orientation}/random.png"
+
+        try:
+            raw_bin = self._http_get(bin_url)
+            if len(raw_bin) != EPD_4BPP_BYTES:
+                raise ValueError(f"服务端随机 BIN 大小异常: {len(raw_bin)} != {EPD_4BPP_BYTES}")
+            bin_cache.write_bytes(raw_bin)
+
+            try:
+                raw_png = self._http_get(png_url)
+                if raw_png:
+                    png_cache.write_bytes(raw_png)
+            except Exception as png_exc:
+                logger.debug("缓存随机预览 PNG 跳过: %s", png_exc)
+
+            return raw_bin, "server_random"
+        except Exception as exc:
+            logger.warning("拉取服务端 random.bin 失败 (%s)，尝试本地缓存: %s", bin_url, exc)
+            if bin_cache.exists() and bin_cache.stat().st_size == EPD_4BPP_BYTES:
+                return bin_cache.read_bytes(), "cache"
+            raise RuntimeError(f"无法获取随机图片且本地无 {orientation} 缓存: {exc}") from exc
+
+    def _refresh_current_random(self, force: bool = True) -> Dict[str, Any]:
+        """在不重新抽片的前提下，以当前配置方向/旋转重新刷屏当前随机照片。"""
+        with self._epd_lock():
+            self.reload_config()
+            state = load_state(self.state_path)
+            orientation = self.cfg["orientation"]
+            rotate_180 = bool(self.cfg["rotate_180"])
+            photo_meta = dict(state.get("last_photo_meta") or {})
+
+            try:
+                raw_bin, source = self._fetch_random_bin_and_preview(orientation)
+                eff_hash = self._effective_hash(raw_bin, rotate_180)
+                now_str = dt.datetime.now().isoformat(timespec="seconds")
+
+                if (
+                    not force
+                    and self.cfg["skip_unchanged"]
+                    and state.get("last_displayed_hash") == eff_hash
+                ):
+                    state["last_checked_at"] = now_str
+                    state["last_error"] = ""
+                    save_state(self.state_path, state)
+                    return {
+                        "refreshed": False,
+                        "skipped_unchanged": True,
+                        "mode": "random",
+                        "orientation": orientation,
+                        "rotate_180": rotate_180,
+                        "photo_id": state.get("last_photo_id", ""),
+                        "source": source,
+                        "hash": eff_hash,
+                        "photo": photo_meta,
+                    }
+
+                with create_epd(simulate=self.simulate, mock_output_dir=self.cache_dir / "mock_epd") as epd:
+                    epd.display_4bpp(raw_bin, rotate_180=rotate_180)
+
+                state.update(
+                    {
+                        "last_mode": "random",
+                        "last_orientation": orientation,
+                        "last_rotate_180": rotate_180,
+                        "last_displayed_hash": eff_hash,
+                        "last_refresh_at": now_str,
+                        "last_checked_at": now_str,
+                        "last_source": source,
+                        "last_photo_meta": photo_meta,
+                        "last_preview_file": str(self._cache_random_png_path(orientation)),
+                        "last_error": "",
+                    }
+                )
+                save_state(self.state_path, state)
+                return {
+                    "refreshed": True,
+                    "skipped_unchanged": False,
+                    "mode": "random",
+                    "orientation": orientation,
+                    "rotate_180": rotate_180,
+                    "photo_id": state.get("last_photo_id", ""),
+                    "source": source,
+                    "hash": eff_hash,
+                    "photo": photo_meta,
+                }
+            except Exception as exc:
+                state["last_error"] = str(exc)
+                state["last_checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                save_state(self.state_path, state)
+                raise
+
+    def random_photo(self) -> Dict[str, Any]:
+        """请求服务端从全库随机抽一张近期未重复的照片实时渲染并立即刷屏。"""
+        with self._epd_lock():
+            self.reload_config()
+            state = load_state(self.state_path)
+            orientation = self.cfg["orientation"]
+            rotate_180 = bool(self.cfg["rotate_180"])
+            recent_ids = [str(x) for x in (state.get("recent_random_ids") or []) if str(x)]
+
+            try:
+                random_url = f"{self._base_73e_url()}/random"
+                meta = self._http_post_json(random_url, {"exclude": recent_ids})
+                photo_id = str(meta.get("photo_id") or "")
+                total_library = int(meta.get("total_library") or 0)
+
+                raw_bin, source = self._fetch_random_bin_and_preview(orientation)
+                eff_hash = self._effective_hash(raw_bin, rotate_180)
+                now_str = dt.datetime.now().isoformat(timespec="seconds")
+
+                logger.info(
+                    "开始刷屏(全库随机): orientation=%s, rotate_180=%s, photo_id=%s, library=%d, simulate=%s",
+                    orientation,
+                    rotate_180,
+                    photo_id,
+                    total_library,
+                    self.simulate,
+                )
+                with create_epd(simulate=self.simulate, mock_output_dir=self.cache_dir / "mock_epd") as epd:
+                    epd.display_4bpp(raw_bin, rotate_180=rotate_180)
+
+                # 维护最近已看队列，最多记录 50 张；若已遍历完整库则自动开启新一轮（仅排除当前这张）
+                new_recent = [x for x in recent_ids if x != photo_id]
+                if photo_id:
+                    new_recent.append(photo_id)
+                if total_library > 1 and len(new_recent) >= total_library:
+                    new_recent = [photo_id] if photo_id else []
+                elif len(new_recent) > 50:
+                    new_recent = new_recent[-50:]
+
+                photo_meta: Dict[str, Any] = {
+                    "photo_id": photo_id,
+                    "date": meta.get("date", ""),
+                    "md": meta.get("md", ""),
+                    "memory": meta.get("memory"),
+                    "city": meta.get("city", ""),
+                    "side": meta.get("side", ""),
+                    "total_library": total_library,
+                }
+                state.update(
+                    {
+                        "last_mode": "random",
+                        "last_photo_id": photo_id,
+                        "recent_random_ids": new_recent,
+                        "last_orientation": orientation,
+                        "last_rotate_180": rotate_180,
+                        "last_displayed_hash": eff_hash,
+                        "last_refresh_at": now_str,
+                        "last_checked_at": now_str,
+                        "last_source": source,
+                        "last_photo_meta": photo_meta,
+                        "last_preview_file": str(self._cache_random_png_path(orientation)),
+                        "last_error": "",
+                    }
+                )
+                save_state(self.state_path, state)
+                return {
+                    "refreshed": True,
+                    "skipped_unchanged": False,
+                    "mode": "random",
+                    "orientation": orientation,
+                    "rotate_180": rotate_180,
+                    "photo_id": photo_id,
+                    "total_library": total_library,
                     "source": source,
                     "hash": eff_hash,
                     "photo": photo_meta,
@@ -319,6 +526,8 @@ class InkTimePhotoPainterClient:
             return {"orientation": orient, "refreshed": False}
 
         state = load_state(self.state_path)
+        if state.get("last_mode") == "random":
+            return self._refresh_current_random(force=True)
         current_idx = state.get("last_index")
         return self.refresh(index=current_idx if isinstance(current_idx, int) else 0, force=True)
 
@@ -340,6 +549,8 @@ class InkTimePhotoPainterClient:
             return {"rotate_180": new_rot, "refreshed": False}
 
         state = load_state(self.state_path)
+        if state.get("last_mode") == "random":
+            return self._refresh_current_random(force=True)
         current_idx = state.get("last_index")
         return self.refresh(index=current_idx if isinstance(current_idx, int) else 0, force=True)
 
@@ -408,6 +619,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ref.add_argument("--force", action="store_true", help="忽略哈希去重强制刷屏")
 
     sub.add_parser("next", help="切换到今日下一张候选照片并立即刷屏")
+    sub.add_parser("random", help="从服务端全库随机抽一张未重复照片实时渲染并立即刷屏")
 
     p_tog = sub.add_parser("toggle-orientation", help="一键切换横屏/竖屏")
     p_tog.add_argument("--no-refresh", action="store_true", help="仅修改配置，暂不立即刷屏")
@@ -442,6 +654,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         res = client.refresh(index=args.index, force=args.force)
     elif args.command == "next":
         res = client.next_photo()
+    elif args.command == "random":
+        res = client.random_photo()
     elif args.command == "toggle-orientation":
         res = client.toggle_orientation(refresh_now=not args.no_refresh)
     elif args.command == "set-orientation":

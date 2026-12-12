@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from flask import Flask, abort, send_file, Response, request, redirect
+from flask import Flask, abort, jsonify, send_file, Response, request, redirect
 import mimetypes
 import sqlite3
 import json
 import html
+import threading
 import config as cfg
 from io import BytesIO
 import render_daily_photo as rdp
@@ -2134,6 +2135,68 @@ def rpi_73e_preview_png(key: str, orientation: str):
     if orientation not in rdp73e.VALID_ORIENTATIONS:
         abort(404)
     p = BIN_OUTPUT_DIR / "73e" / orientation / "preview.png"
+    return _send_static_file(p)
+
+
+_RPI_73E_RANDOM_LOCK = threading.Lock()
+
+
+@app.route("/static/inktime/<key>/73e/random", methods=["POST", "GET"])
+def rpi_73e_random_render(key: str):
+    """从全库随机抽一张照片并实时渲染横/竖双方向 7.3" E6 显存与预览图。"""
+    if key != DOWNLOAD_KEY:
+        abort(404)
+
+    exclude_ids: list[str] = []
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        raw_ex = body.get("exclude") or []
+        if isinstance(raw_ex, list):
+            exclude_ids = [str(x).strip() for x in raw_ex if str(x).strip()]
+    else:
+        raw_q = (request.args.get("exclude") or "").strip()
+        if raw_q:
+            exclude_ids = [x.strip() for x in raw_q.split(",") if x.strip()]
+
+    try:
+        with _RPI_73E_RANDOM_LOCK:
+            meta = rdp73e.render_random_photo_on_demand(
+                exclude_ids=exclude_ids,
+                db_path=DB_PATH,
+                output_root=BIN_OUTPUT_DIR,
+            )
+        return jsonify(meta)
+    except (FileNotFoundError, RuntimeError) as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.get("/static/inktime/<key>/73e/random_meta.json")
+def rpi_73e_random_meta(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    p = BIN_OUTPUT_DIR / "73e" / "random_meta.json"
+    return _send_static_file(p)
+
+
+@app.get("/static/inktime/<key>/73e/<orientation>/random.bin")
+def rpi_73e_random_bin(key: str, orientation: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    if orientation not in rdp73e.VALID_ORIENTATIONS:
+        abort(404)
+    p = BIN_OUTPUT_DIR / "73e" / orientation / "random.bin"
+    return _send_static_file(p)
+
+
+@app.get("/static/inktime/<key>/73e/<orientation>/random.png")
+def rpi_73e_random_png(key: str, orientation: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    if orientation not in rdp73e.VALID_ORIENTATIONS:
+        abort(404)
+    p = BIN_OUTPUT_DIR / "73e" / orientation / "random.png"
     return _send_static_file(p)
 
 

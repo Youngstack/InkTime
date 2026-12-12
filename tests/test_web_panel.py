@@ -28,8 +28,34 @@ def _make_photo(path: Path, color=(30, 120, 210)) -> None:
 
 
 class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    db_path: Path
+    out_root: Path
+    expected_random_path: str
+
     def log_message(self, format, *args):  # noqa: A002
         pass
+
+    def do_POST(self):  # noqa: N802
+        if self.path != self.expected_random_path:
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        body = json.loads(raw.decode("utf-8") or "{}")
+        exclude = body.get("exclude") or []
+        meta = r73.render_random_photo_on_demand(
+            exclude_ids=exclude,
+            orientations=("landscape", "portrait"),
+            palette_mode="calibrated",
+            db_path=self.db_path,
+            output_root=self.out_root,
+        )
+        payload = json.dumps(meta, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
 
 class TestWebPanel(unittest.TestCase):
@@ -39,8 +65,10 @@ class TestWebPanel(unittest.TestCase):
 
         p1 = self.root / "a.jpg"
         p2 = self.root / "b.jpg"
+        p3 = self.root / "c.jpg"
         _make_photo(p1, (35, 115, 215))
         _make_photo(p2, (35, 155, 70))
+        _make_photo(p3, (180, 70, 50))
 
         db_path = self.root / "photos.db"
         conn = sqlite3.connect(db_path)
@@ -62,6 +90,7 @@ class TestWebPanel(unittest.TestCase):
             [
                 (str(p1), json.dumps({"datetime": "2022:12:12 09:00:00"}), "海风吹过堤岸", 92.0, 25.03, 121.56, "台北"),
                 (str(p2), json.dumps({"datetime": "2023:12:12 17:00:00"}), "山谷里的黄昏", 89.0, 22.54, 114.05, "深圳"),
+                (str(p3), json.dumps({"datetime": "2024:03:22 14:00:00"}), "春日紫花漫山", 68.0, 31.23, 121.47, "上海"),
             ],
         )
         conn.commit()
@@ -81,7 +110,14 @@ class TestWebPanel(unittest.TestCase):
             rng=random.Random(11),
         )
 
-        handler = lambda *a, **kw: _QuietHandler(*a, directory=str(web_root), **kw)
+        class _BoundHandler(_QuietHandler):
+            pass
+
+        _BoundHandler.db_path = db_path
+        _BoundHandler.out_root = out_root
+        _BoundHandler.expected_random_path = f"/static/inktime/{self.key}/73e/random"
+
+        handler = lambda *a, **kw: _BoundHandler(*a, directory=str(web_root), **kw)
         self.httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -118,10 +154,12 @@ class TestWebPanel(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_panel_ui_and_actions(self) -> None:
-        # 1) 首页 HTML 可访问
+        # 1) 首页 HTML 可访问且含全库随机按钮
         r_home = self.client.get("/")
         self.assertEqual(r_home.status_code, 200)
-        self.assertIn("一键切换横/竖屏", r_home.data.decode("utf-8"))
+        html_txt = r_home.data.decode("utf-8")
+        self.assertIn("一键切换横/竖屏", html_txt)
+        self.assertIn("全库随机换一张", html_txt)
 
         # 2) 首次刷新
         r_ref = self.client.post("/api/refresh", json={"index": 0, "force": True})
@@ -144,22 +182,50 @@ class TestWebPanel(unittest.TestCase):
         self.assertEqual(r_rot.status_code, 200)
         self.assertTrue(r_rot.get_json()["rotate_180"])
 
-        # 6) 换下一张
+        # 6) 换下一张今日精选
         r_next = self.client.post("/api/next", json={})
         self.assertEqual(r_next.status_code, 200)
         self.assertEqual(r_next.get_json()["index"], 1)
 
-        # 7) 在线保存配置
+        # 7) 全库随机抽片连续 3 次应覆盖全部 3 张不重复
+        seen_ids = []
+        for _ in range(3):
+            r_rand = self.client.post("/api/random", json={})
+            self.assertEqual(r_rand.status_code, 200)
+            payload = r_rand.get_json()
+            self.assertEqual(payload["mode"], "random")
+            self.assertEqual(payload["total_library"], 3)
+            self.assertNotIn(payload["photo_id"], seen_ids)
+            seen_ids.append(payload["photo_id"])
+        self.assertEqual(len(set(seen_ids)), 3)
+
+        # 8) 随机模式下切换横竖屏与 180° 翻转应保持当前这张随机照片不跳回今日精选
+        last_rand_id = seen_ids[-1]
+        r_tog_rand = self.client.post("/api/toggle-orientation", json={})
+        self.assertEqual(r_tog_rand.status_code, 200)
+        self.assertEqual(r_tog_rand.get_json()["mode"], "random")
+        self.assertEqual(r_tog_rand.get_json()["photo_id"], last_rand_id)
+        self.assertEqual(r_tog_rand.get_json()["orientation"], "landscape")
+
+        r_rot_rand = self.client.post("/api/toggle-rotate180", json={})
+        self.assertEqual(r_rot_rand.status_code, 200)
+        self.assertEqual(r_rot_rand.get_json()["mode"], "random")
+        self.assertEqual(r_rot_rand.get_json()["photo_id"], last_rand_id)
+        self.assertFalse(r_rot_rand.get_json()["rotate_180"])
+
+        # 9) 在线保存配置
         r_cfg = self.client.post("/api/config", json={"selection_mode": "random"})
         self.assertEqual(r_cfg.status_code, 200)
         self.assertEqual(load_client_config(self.cfg_path)["selection_mode"], "random")
 
-        # 8) 状态接口包含 UPS/RTC 与最新状态
+        # 10) 状态接口包含 UPS/RTC 与最新随机状态
         r_st = self.client.get("/api/status")
         self.assertEqual(r_st.status_code, 200)
         st = r_st.get_json()
-        self.assertEqual(st["orientation"], "portrait")
-        self.assertTrue(st["rotate_180"])
+        self.assertEqual(st["orientation"], "landscape")
+        self.assertFalse(st["rotate_180"])
+        self.assertEqual(st["state"]["last_mode"], "random")
+        self.assertEqual(st["state"]["last_photo_id"], last_rand_id)
         self.assertIn("ups", st)
         self.assertIn("rtc", st)
 
