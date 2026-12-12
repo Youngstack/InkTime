@@ -12,7 +12,7 @@ import html
 import threading
 import config as cfg
 from io import BytesIO
-import render_daily_photo as rdp
+from legacy import render_daily_photo as rdp
 import render_daily_photo_73e as rdp73e
 
 ROOT_DIR = Path(__file__).resolve().parent

@@ -7,20 +7,21 @@ DB_PATH = "./photos.db"
 # VLM 渠道列表（按优先级从高到低排列）
 # 当某个渠道返回 429 时，自动尝试下一个渠道
 API_CHANNELS = [
+    # 推荐（实测可用）：Google AI Studio Gemini OpenAI 兼容接口
     {
-        "api_url":    "http://127.0.0.1:1234/v1/chat/completions",
-        "api_key":    "",
-        "model_name": "qwen3-vl-32b-instruct",
+        "api_url":    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "api_key":    "YOUR_GEMINI_API_KEY",
+        "model_name": "gemini-3.5-flash-lite",
     },
-    # 可以添加更多渠道，例如：
+    # 备用：本地 LM Studio 或其他 OpenAI 兼容视觉模型
     # {
-    #     "api_url":    "https://other-provider.com/v1/chat/completions",
-    #     "api_key":    "sk-xxxxxxxx",
-    #     "model_name": "qwen-vl-plus",
+    #     "api_url":    "http://127.0.0.1:1234/v1/chat/completions",
+    #     "api_key":    "",
+    #     "model_name": "qwen3-vl-32b-instruct",
     # },
 ]
 
-# 每次最多处理多少张的图片
+# 每次最多处理多少张的图片（设为 None 表示全量处理）
 BATCH_LIMIT = None
 
 # 请求超时时间（秒）
@@ -30,8 +31,8 @@ TIMEOUT = 600
 # 例如 A 失败、B 成功后，在冷却期内后续照片会优先从 B 开始请求
 CHANNEL_FAILOVER_COOLDOWN_SEC = 300
 
-# 为防止照片隐私泄露，建议为 ESP32 下载路径加一个随机前缀作为密钥
-# 前缀修改后，请同步修改 esp32/ink-display-7C-photo/ink-display-7C-photo.ino 固件中的 DAILY_PHOTO_PATH_PREFIX 字段）
+# 为防止照片隐私泄露，建议为下载路径设置一个随机复杂口令
+# 修改后请同步更新树莓派端 rpi_photopainter/client_config.json 中的 download_key
 DOWNLOAD_KEY = "yourdownloadkey"
 
 # Flask 静态服务

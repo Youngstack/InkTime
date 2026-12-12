@@ -1,6 +1,6 @@
 # InkTime · E-Ink Memory Frame
 
-[中文](README.md) | **English**
+[中文](README.upstream.md) | **English**
 
 <p align="left">
   <img src="esp32/InkTime.jpeg" width="80%">

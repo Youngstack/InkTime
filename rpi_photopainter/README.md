@@ -5,7 +5,7 @@
 - **服务端（NAS / 电脑 / 家庭服务器）**：运行照片 AI 分析、`render_daily_photo_73e.py` 每日六色双方向渲染（同时生成横屏 `800×480` 与竖屏 `480×800`）与 `server.py`。
 - **设备端（RPi Zero PhotoPainter）**：轻量 Python 客户端定时拉取 192KB 的 4bpp E6 帧数据直接上屏，支持**默认横屏**及**一键无感切换横/竖屏与 180° 翻转**、**离线缓存兜底**、**INA219 低电量安全关机**、**DS3231 RTC 校时**以及**手机局域网 Web 控制面板**。
 
-> 延伸阅读：[项目架构与移植总结（含架构图与踩坑复盘）](../docs/PROJECT_SUMMARY.md) ｜ [Unraid Docker 服务端部署指南](../docker/README.unraid.md)
+> 延伸阅读：[项目架构与移植总结首页（含架构图与踩坑复盘）](../README.md) ｜ [Unraid Docker 服务端部署指南](../docker/README.unraid.md)
 
 ---
 
