@@ -1017,10 +1017,25 @@ def call_vlm(image_path: Path) -> dict:
         return ch["api_url"], headers, body
 
     def _parse_vlm_response(resp):
-        """解析 VLM 响应，失败时抛异常以触发渠道切换。"""
+        """解析 VLM 响应（兼容 Gemini 等模型返回的 ```json ... ``` 代码块），失败时抛异常以触发渠道切换。"""
         data = resp.json()
         content = data["choices"][0]["message"]["content"].strip()
-        obj = json.loads(content)
+        if content.startswith("```"):
+            lines = content.splitlines()
+            if lines and lines[0].lstrip().startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            content = "\n".join(lines).strip()
+        try:
+            obj = json.loads(content)
+        except json.JSONDecodeError:
+            start = content.find("{")
+            end = content.rfind("}")
+            if start != -1 and end != -1 and end > start:
+                obj = json.loads(content[start : end + 1])
+            else:
+                raise
         return obj
 
     result = _post_with_channel_fallback(_build, timeout=TIMEOUT, response_parser=_parse_vlm_response)
