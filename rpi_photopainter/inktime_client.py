@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Waveshare RPi Zero PhotoPainter (7.3" E6) InkTime C/S 客户端：
+- 从 InkTime 服务端按 DOWNLOAD_KEY 拉取当日 7.3" E6 六色 4bpp BIN 与元数据
+- 支持横屏 (landscape) / 竖屏 (portrait) 一键无感切换，以及 180° 画面翻转
+- 内置文件锁（防定时任务与 Web 面板并发抢占 SPI）、SHA-256 哈希去重（不重复刷屏）、本地离线缓存兜底
+- 支持 --simulate 仿真模式，在无真机环境完整测试
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import logging
+import random
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, Iterator, Optional, Tuple
+
+import requests
+
+from .config_store import (
+    DEFAULT_CONFIG_PATH,
+    VALID_ORIENTATIONS,
+    load_client_config,
+    load_state,
+    resolve_relative,
+    save_client_config,
+    save_state,
+)
+from .driver import EPD_4BPP_BYTES, create_epd
+
+logger = logging.getLogger("inktime.rpi")
+
+
+class InkTimePhotoPainterClient:
+    def __init__(
+        self,
+        config_path: Path = DEFAULT_CONFIG_PATH,
+        simulate_override: Optional[bool] = None,
+    ) -> None:
+        self.config_path = Path(config_path).expanduser().resolve()
+        self.simulate_override = simulate_override
+        self.cfg = load_client_config(self.config_path)
+
+    def reload_config(self) -> Dict[str, Any]:
+        self.cfg = load_client_config(self.config_path)
+        return self.cfg
+
+    @property
+    def simulate(self) -> bool:
+        if self.simulate_override is not None:
+            return self.simulate_override
+        return bool(self.cfg.get("simulate", False))
+
+    @property
+    def cache_dir(self) -> Path:
+        return resolve_relative(self.config_path, str(self.cfg.get("cache_dir", "./cache")))
+
+    @property
+    def state_path(self) -> Path:
+        return resolve_relative(self.config_path, str(self.cfg.get("state_path", "./state.json")))
+
+    @property
+    def lock_path(self) -> Path:
+        return resolve_relative(self.config_path, str(self.cfg.get("lock_path", "/tmp/inktime_epd.lock")))
+
+    @contextlib.contextmanager
+    def _epd_lock(self) -> Iterator[None]:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.lock_path, "w", encoding="utf-8") as fp:
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+
+    def _base_73e_url(self) -> str:
+        server_url = self.cfg["server_url"].rstrip("/")
+        key = self.cfg["download_key"]
+        if not server_url or not key:
+            raise RuntimeError("请先在 client_config.json 中配置 server_url 与 download_key")
+        return f"{server_url}/static/inktime/{key}/73e"
+
+    def _http_get(self, url: str) -> bytes:
+        timeout = float(self.cfg["http_timeout_sec"])
+        retries = int(self.cfg["http_retries"])
+        last_err: Optional[Exception] = None
+        for attempt in range(1, retries + 1):
+            try:
+                resp = requests.get(url, timeout=timeout)
+                resp.raise_for_status()
+                return resp.content
+            except Exception as exc:
+                last_err = exc
+                logger.warning("HTTP GET 失败 (%d/%d) %s: %s", attempt, retries, url, exc)
+                if attempt < retries:
+                    time.sleep(min(2.0 * attempt, 5.0))
+        assert last_err is not None
+        raise last_err
+
+    def _fetch_meta(self) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """拉取服务端 meta.json；失败时回退读取本地缓存。返回 (meta, from_server)。"""
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_meta_path = self.cache_dir / "meta.json"
+        url = f"{self._base_73e_url()}/meta.json"
+        try:
+            raw = self._http_get(url)
+            meta = json.loads(raw.decode("utf-8"))
+            cache_meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            return meta, True
+        except Exception as exc:
+            logger.warning("拉取服务端 meta.json 失败，尝试本地缓存: %s", exc)
+            if cache_meta_path.exists():
+                try:
+                    return json.loads(cache_meta_path.read_text(encoding="utf-8")), False
+                except Exception:
+                    pass
+            return None, False
+
+    def _choose_index(
+        self,
+        count: int,
+        state: Dict[str, Any],
+        explicit_index: Optional[int] = None,
+        advance: bool = False,
+    ) -> int:
+        count = max(1, count)
+        if explicit_index is not None:
+            return explicit_index % count
+
+        last_idx = state.get("last_index")
+        if advance or self.cfg["selection_mode"] == "sequential":
+            if isinstance(last_idx, int):
+                return (last_idx + 1) % count
+            return 0
+
+        # random 模式：多张候选时尽量避免连续抽到同一张
+        if count > 1 and isinstance(last_idx, int) and 0 <= last_idx < count:
+            choices = [i for i in range(count) if i != last_idx]
+            return random.choice(choices)
+        return random.randrange(count)
+
+    def _cache_bin_path(self, orientation: str, idx: int) -> Path:
+        return self.cache_dir / f"{orientation}_photo_{idx}.bin"
+
+    def _cache_png_path(self, orientation: str, idx: int) -> Path:
+        return self.cache_dir / f"{orientation}_photo_{idx}.png"
+
+    def _fetch_bin_and_preview(
+        self,
+        orientation: str,
+        idx: int,
+    ) -> Tuple[bytes, str]:
+        """拉取指定方向与索引的 4bpp BIN（并顺便缓存预览 PNG），失败时回退本地缓存。"""
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        bin_cache = self._cache_bin_path(orientation, idx)
+        png_cache = self._cache_png_path(orientation, idx)
+
+        base_url = self._base_73e_url()
+        bin_url = f"{base_url}/{orientation}/photo_{idx}.bin"
+        png_url = f"{base_url}/{orientation}/photo_{idx}.png"
+
+        try:
+            raw_bin = self._http_get(bin_url)
+            if len(raw_bin) != EPD_4BPP_BYTES:
+                raise ValueError(f"服务端 BIN 大小异常: {len(raw_bin)} != {EPD_4BPP_BYTES}")
+            bin_cache.write_bytes(raw_bin)
+
+            # 预览 PNG 仅用于本地 Web 控制页展示，拉取失败不影响刷屏
+            try:
+                raw_png = self._http_get(png_url)
+                if raw_png:
+                    png_cache.write_bytes(raw_png)
+            except Exception as png_exc:
+                logger.debug("缓存预览 PNG 跳过: %s", png_exc)
+
+            return raw_bin, "server"
+        except Exception as exc:
+            logger.warning("拉取服务端 BIN 失败 (%s)，尝试本地缓存: %s", bin_url, exc)
+            if bin_cache.exists() and bin_cache.stat().st_size == EPD_4BPP_BYTES:
+                return bin_cache.read_bytes(), "cache"
+
+            # 尝试同方向任意已有缓存
+            for fallback in sorted(self.cache_dir.glob(f"{orientation}_photo_*.bin")):
+                if fallback.stat().st_size == EPD_4BPP_BYTES:
+                    logger.warning("使用本地兜底缓存: %s", fallback.name)
+                    return fallback.read_bytes(), "cache"
+
+            raise RuntimeError(f"无法从服务端获取图片且本地无 {orientation} 缓存: {exc}") from exc
+
+    @staticmethod
+    def _effective_hash(raw_bin: bytes, rotate_180: bool) -> str:
+        h = hashlib.sha256()
+        h.update(raw_bin)
+        h.update(b"|rot180=1" if rotate_180 else b"|rot180=0")
+        return h.hexdigest()
+
+    def refresh(
+        self,
+        index: Optional[int] = None,
+        force: bool = False,
+        advance: bool = False,
+    ) -> Dict[str, Any]:
+        """执行一次完整拉取并刷屏流程。"""
+        with self._epd_lock():
+            self.reload_config()
+            state = load_state(self.state_path)
+            orientation = self.cfg["orientation"]
+            rotate_180 = bool(self.cfg["rotate_180"])
+
+            meta, _ = self._fetch_meta()
+            count = int(meta.get("count", self.cfg["daily_photo_quantity"])) if meta else int(self.cfg["daily_photo_quantity"])
+            chosen_idx = self._choose_index(count, state, explicit_index=index, advance=advance)
+
+            photo_meta: Dict[str, Any] = {}
+            if meta and isinstance(meta.get("photos"), list):
+                for p in meta["photos"]:
+                    if p.get("index") == chosen_idx:
+                        photo_meta = p
+                        break
+
+            try:
+                raw_bin, source = self._fetch_bin_and_preview(orientation, chosen_idx)
+                eff_hash = self._effective_hash(raw_bin, rotate_180)
+                now_str = dt.datetime.now().isoformat(timespec="seconds")
+
+                if (
+                    not force
+                    and self.cfg["skip_unchanged"]
+                    and state.get("last_displayed_hash") == eff_hash
+                ):
+                    logger.info(
+                        "画面未变化（orientation=%s, idx=%d, hash=%s），跳过刷屏保护屏幕寿命",
+                        orientation,
+                        chosen_idx,
+                        eff_hash[:12],
+                    )
+                    state["last_checked_at"] = now_str
+                    state["last_error"] = ""
+                    save_state(self.state_path, state)
+                    return {
+                        "refreshed": False,
+                        "skipped_unchanged": True,
+                        "orientation": orientation,
+                        "rotate_180": rotate_180,
+                        "index": chosen_idx,
+                        "source": source,
+                        "hash": eff_hash,
+                        "photo": photo_meta,
+                    }
+
+                logger.info(
+                    "开始刷屏: orientation=%s, rotate_180=%s, idx=%d/%d, source=%s, simulate=%s",
+                    orientation,
+                    rotate_180,
+                    chosen_idx,
+                    count,
+                    source,
+                    self.simulate,
+                )
+                with create_epd(simulate=self.simulate, mock_output_dir=self.cache_dir / "mock_epd") as epd:
+                    epd.display_4bpp(raw_bin, rotate_180=rotate_180)
+
+                state.update(
+                    {
+                        "last_index": chosen_idx,
+                        "last_count": count,
+                        "last_orientation": orientation,
+                        "last_rotate_180": rotate_180,
+                        "last_displayed_hash": eff_hash,
+                        "last_refresh_at": now_str,
+                        "last_checked_at": now_str,
+                        "last_source": source,
+                        "last_photo_meta": photo_meta,
+                        "last_preview_file": str(self._cache_png_path(orientation, chosen_idx)),
+                        "last_error": "",
+                    }
+                )
+                save_state(self.state_path, state)
+                return {
+                    "refreshed": True,
+                    "skipped_unchanged": False,
+                    "orientation": orientation,
+                    "rotate_180": rotate_180,
+                    "index": chosen_idx,
+                    "source": source,
+                    "hash": eff_hash,
+                    "photo": photo_meta,
+                }
+            except Exception as exc:
+                state["last_error"] = str(exc)
+                state["last_checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                save_state(self.state_path, state)
+                raise
+
+    def next_photo(self) -> Dict[str, Any]:
+        """切换到今日下一张候选照片并立即刷屏。"""
+        return self.refresh(index=None, force=True, advance=True)
+
+    def set_orientation(self, orientation: str, refresh_now: bool = True) -> Dict[str, Any]:
+        """切换横屏/竖屏并持久化；默认立即用同一张照片刷新屏幕。"""
+        orient = orientation.strip().lower()
+        if orient not in VALID_ORIENTATIONS:
+            raise ValueError(f"非法方向 {orientation}，仅支持 {VALID_ORIENTATIONS}")
+
+        self.reload_config()
+        self.cfg["orientation"] = orient
+        save_client_config(self.cfg, self.config_path)
+        logger.info("屏幕方向已切换为: %s", orient)
+
+        if not refresh_now:
+            return {"orientation": orient, "refreshed": False}
+
+        state = load_state(self.state_path)
+        current_idx = state.get("last_index")
+        return self.refresh(index=current_idx if isinstance(current_idx, int) else 0, force=True)
+
+    def toggle_orientation(self, refresh_now: bool = True) -> Dict[str, Any]:
+        """一键在 landscape（横屏）与 portrait（竖屏）之间切换。"""
+        self.reload_config()
+        new_orient = "portrait" if self.cfg["orientation"] == "landscape" else "landscape"
+        return self.set_orientation(new_orient, refresh_now=refresh_now)
+
+    def toggle_rotate_180(self, refresh_now: bool = True) -> Dict[str, Any]:
+        """一键切换 180° 倒置翻转并持久化。"""
+        self.reload_config()
+        new_rot = not bool(self.cfg.get("rotate_180", False))
+        self.cfg["rotate_180"] = new_rot
+        save_client_config(self.cfg, self.config_path)
+        logger.info("画面 180° 翻转状态已切换为: %s", new_rot)
+
+        if not refresh_now:
+            return {"rotate_180": new_rot, "refreshed": False}
+
+        state = load_state(self.state_path)
+        current_idx = state.get("last_index")
+        return self.refresh(index=current_idx if isinstance(current_idx, int) else 0, force=True)
+
+    def clear_screen(self) -> Dict[str, Any]:
+        """清屏保养（刷白）并重置已显示哈希。"""
+        with self._epd_lock():
+            self.reload_config()
+            with create_epd(simulate=self.simulate, mock_output_dir=self.cache_dir / "mock_epd") as epd:
+                epd.clear()
+            state = load_state(self.state_path)
+            state["last_displayed_hash"] = ""
+            state["last_cleared_at"] = dt.datetime.now().isoformat(timespec="seconds")
+            save_state(self.state_path, state)
+            return {"cleared": True}
+
+    def get_status(self) -> Dict[str, Any]:
+        self.reload_config()
+        state = load_state(self.state_path)
+        from .hardware import read_rtc_status, read_ups_status
+
+        ups_cfg = self.cfg.get("ups", {})
+        rtc_cfg = self.cfg.get("rtc", {})
+        ups = read_ups_status(
+            i2c_bus=int(ups_cfg.get("i2c_bus", 1)),
+            addr=int(ups_cfg.get("i2c_addr", 0x43)),
+            enabled=bool(ups_cfg.get("enabled", True)),
+        ).to_dict()
+        rtc = read_rtc_status(
+            i2c_bus=int(rtc_cfg.get("i2c_bus", 1)),
+            addr=int(rtc_cfg.get("i2c_addr", 0x68)),
+            enabled=bool(rtc_cfg.get("enabled", True)),
+        )
+        return {
+            "config_path": str(self.config_path),
+            "server_url": self.cfg["server_url"],
+            "orientation": self.cfg["orientation"],
+            "rotate_180": self.cfg["rotate_180"],
+            "selection_mode": self.cfg["selection_mode"],
+            "simulate": self.simulate,
+            "state": state,
+            "ups": ups,
+            "rtc": rtc,
+        }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="InkTime RPi Zero PhotoPainter (7.3\" E6) 客户端")
+    parser.add_argument(
+        "-c",
+        "--config",
+        default=str(DEFAULT_CONFIG_PATH),
+        help="配置文件路径（默认 rpi_photopainter/client_config.json）",
+    )
+    parser.add_argument(
+        "--simulate",
+        action="store_true",
+        default=None,
+        help="强制启用仿真模式（不访问树莓派 GPIO/SPI，输出仿真 PNG）",
+    )
+    parser.add_argument("-v", "--verbose", action="store_true", help="输出详细调试日志")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_ref = sub.add_parser("refresh", help="拉取并刷新今日照片")
+    p_ref.add_argument("--index", type=int, default=None, help="指定今日照片索引 (0..N-1)")
+    p_ref.add_argument("--force", action="store_true", help="忽略哈希去重强制刷屏")
+
+    sub.add_parser("next", help="切换到今日下一张候选照片并立即刷屏")
+
+    p_tog = sub.add_parser("toggle-orientation", help="一键切换横屏/竖屏")
+    p_tog.add_argument("--no-refresh", action="store_true", help="仅修改配置，暂不立即刷屏")
+
+    p_set = sub.add_parser("set-orientation", help="设置横屏或竖屏")
+    p_set.add_argument("orientation", choices=VALID_ORIENTATIONS)
+    p_set.add_argument("--no-refresh", action="store_true", help="仅修改配置，暂不立即刷屏")
+
+    p_rot = sub.add_parser("toggle-rotate180", help="一键切换 180° 倒置翻转")
+    p_rot.add_argument("--no-refresh", action="store_true", help="仅修改配置，暂不立即刷屏")
+
+    sub.add_parser("clear", help="清屏保养（刷白）")
+    sub.add_parser("status", help="输出当前配置与最近刷新状态 JSON")
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+    client = InkTimePhotoPainterClient(
+        config_path=Path(args.config),
+        simulate_override=True if args.simulate else None,
+    )
+
+    if args.command == "refresh":
+        res = client.refresh(index=args.index, force=args.force)
+    elif args.command == "next":
+        res = client.next_photo()
+    elif args.command == "toggle-orientation":
+        res = client.toggle_orientation(refresh_now=not args.no_refresh)
+    elif args.command == "set-orientation":
+        res = client.set_orientation(args.orientation, refresh_now=not args.no_refresh)
+    elif args.command == "toggle-rotate180":
+        res = client.toggle_rotate_180(refresh_now=not args.no_refresh)
+    elif args.command == "clear":
+        res = client.clear_screen()
+    elif args.command == "status":
+        res = client.get_status()
+    else:
+        parser.error(f"未知命令: {args.command}")
+        return 2
+
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

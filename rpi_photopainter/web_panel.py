@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Waveshare RPi Zero PhotoPainter 本地轻量控制面板（手机/局域网浏览器访问）：
+- 一键切换横屏 (800x480) / 竖屏 (480x800)
+- 一键换下一张今日照片、强制刷新、180° 倒置翻转、清屏保养
+- 实时查看当前上屏预览图、INA219 电池电量/充放电状态、DS3231 RTC 状态
+- 支持在线修改服务端地址、DOWNLOAD_KEY 与轮换模式
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from flask import Flask, Response, abort, jsonify, request, send_file
+
+from .config_store import (
+    DEFAULT_CONFIG_PATH,
+    VALID_ORIENTATIONS,
+    VALID_SELECTION_MODES,
+    save_client_config,
+)
+from .hardware import sync_system_to_rtc
+from .inktime_client import InkTimePhotoPainterClient
+
+logger = logging.getLogger("inktime.panel")
+
+
+PANEL_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>InkTime · PhotoPainter 控制台</title>
+  <style>
+    :root {
+      --bg: #0e1015;
+      --card: #171b24;
+      --card2: #1e2430;
+      --line: rgba(255,255,255,0.10);
+      --text: #f3f5f8;
+      --muted: #9aa4b2;
+      --accent: #5b9dff;
+      --ok: #38d39f;
+      --warn: #f6c453;
+      --danger: #f06a6a;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+      padding: 16px;
+    }
+    .wrap { max-width: 720px; margin: 0 auto 40px; }
+    header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; }
+    h1 { font-size: 20px; margin: 0; }
+    .badge {
+      font-size: 12px; padding: 4px 10px; border-radius: 999px;
+      background: rgba(91,157,255,0.16); color: var(--accent); border: 1px solid rgba(91,157,255,0.35);
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 16px; margin-bottom: 14px;
+    }
+    .card-title { font-size: 14px; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+    .preview-box {
+      width: 100%; background: #0a0c10; border-radius: 12px; overflow: hidden;
+      display: flex; justify-content: center; align-items: center; min-height: 180px;
+      border: 1px solid var(--line);
+    }
+    .preview-box img { max-width: 100%; max-height: 440px; display: block; object-fit: contain; }
+    .caption { margin-top: 10px; font-size: 15px; line-height: 1.5; }
+    .meta-sub { margin-top: 4px; font-size: 12px; color: var(--muted); }
+    .btn-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
+    }
+    button {
+      appearance: none; border: 1px solid var(--line); background: var(--card2); color: var(--text);
+      border-radius: 12px; padding: 12px 14px; font-size: 14px; font-weight: 600; cursor: pointer;
+      transition: transform .08s ease, background .15s ease, opacity .15s ease;
+    }
+    button:hover { background: #262e3e; }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: rgba(91,157,255,0.22); border-color: rgba(91,157,255,0.5); color: #dceaff; }
+    button.danger { background: rgba(240,106,106,0.14); border-color: rgba(240,106,106,0.38); color: #ffd4d4; }
+    .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; font-size: 13px; }
+    .kv .k { color: var(--muted); }
+    .bar-track { height: 8px; border-radius: 999px; background: rgba(255,255,255,0.09); overflow: hidden; margin-top: 8px; }
+    .bar-fill { height: 100%; width: 0%; background: var(--ok); transition: width .3s ease; }
+    .form-row { margin-bottom: 10px; }
+    .form-row label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .form-row input, .form-row select {
+      width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line);
+      background: #10131a; color: var(--text); font-size: 14px;
+    }
+    .toast {
+      position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+      background: #1f2737; color: #fff; border: 1px solid rgba(255,255,255,0.2);
+      padding: 10px 16px; border-radius: 999px; font-size: 13px; display: none; z-index: 99;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+    }
+    @media (max-width: 480px) { .btn-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>InkTime · PhotoPainter</h1>
+      <span class="badge" id="orientBadge">加载中...</span>
+    </header>
+
+    <div class="card">
+      <div class="card-title">当前屏幕画面</div>
+      <div class="preview-box">
+        <img id="previewImg" src="/api/preview.png" alt="当前屏幕预览" onerror="this.style.display='none';" />
+      </div>
+      <div class="caption" id="photoCaption">尚未刷新照片</div>
+      <div class="meta-sub" id="photoMeta"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">快捷操作（刷屏约需 12 秒）</div>
+      <div class="btn-grid">
+        <button class="primary" id="btnToggleOrient" onclick="runAction('/api/toggle-orientation')">一键切换横/竖屏</button>
+        <button class="primary" id="btnNext" onclick="runAction('/api/next')">换下一张今日照片</button>
+        <button id="btnRefresh" onclick="runAction('/api/refresh')">强制重新拉取刷新</button>
+        <button id="btnRotate180" onclick="runAction('/api/toggle-rotate180')">翻转 180°</button>
+        <button class="danger" id="btnClear" onclick="if(confirm('确认清屏刷白？')) runAction('/api/clear')">清屏保养</button>
+        <button id="btnRtcSync" onclick="runAction('/api/rtc/sync')">同步系统时间到 RTC</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">硬件与电源状态（UPS / RTC）</div>
+      <div class="kv">
+        <div class="k">电池电量</div><div id="upsPercent">--</div>
+        <div class="k">电压 / 电流</div><div id="upsDetail">--</div>
+        <div class="k">RTC 时钟</div><div id="rtcDetail">--</div>
+        <div class="k">最近刷新</div><div id="lastRefresh">--</div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="upsBar"></div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">连接与显示设置</div>
+      <div class="form-row">
+        <label>InkTime 服务端地址（例如 http://192.168.1.100:8765）</label>
+        <input id="cfgServerUrl" type="text" />
+      </div>
+      <div class="form-row">
+        <label>下载口令（DOWNLOAD_KEY）</label>
+        <input id="cfgKey" type="text" />
+      </div>
+      <div class="form-row">
+        <label>选片方式</label>
+        <select id="cfgSelection">
+          <option value="random">随机挑选（避免连续重复）</option>
+          <option value="sequential">按顺序轮播</option>
+        </select>
+      </div>
+      <button class="primary" style="width:100%;" onclick="saveConfig()">保存配置</button>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    function showToast(msg, ms=2600) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => { t.style.display = 'none'; }, ms);
+    }
+
+    function setButtonsDisabled(disabled) {
+      document.querySelectorAll('button').forEach(b => b.disabled = disabled);
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        const isLand = data.orientation === 'landscape';
+        const rotTxt = data.rotate_180 ? ' · 180°倒置' : '';
+        document.getElementById('orientBadge').textContent =
+          (isLand ? '横屏 800×480' : '竖屏 480×800') + rotTxt + (data.simulate ? ' · 仿真' : '');
+        document.getElementById('btnToggleOrient').textContent =
+          isLand ? '一键切换为竖屏 (480×800)' : '一键切换为横屏 (800×480)';
+        document.getElementById('btnRotate180').textContent =
+          data.rotate_180 ? '取消 180° 翻转（当前已翻转）' : '画面翻转 180°';
+
+        const st = data.state || {};
+        const pm = st.last_photo_meta || {};
+        document.getElementById('photoCaption').textContent = pm.side || '（暂无文案）';
+        const metaParts = [];
+        if (pm.date) metaParts.push('拍摄：' + pm.date);
+        if (pm.city) metaParts.push('地点：' + pm.city);
+        if (st.last_index !== undefined) metaParts.push('序号：#' + st.last_index);
+        if (st.last_source) metaParts.push('来源：' + (st.last_source === 'server' ? '服务端' : '本地缓存'));
+        document.getElementById('photoMeta').textContent = metaParts.join(' · ');
+        document.getElementById('lastRefresh').textContent = st.last_refresh_at || '暂无记录';
+
+        const img = document.getElementById('previewImg');
+        img.style.display = 'block';
+        img.src = '/api/preview.png?t=' + Date.now();
+
+        const ups = data.ups || {};
+        if (ups.available) {
+          const pct = Math.max(0, Math.min(100, Number(ups.percent || 0)));
+          const chg = ups.is_charging ? '充电中' : '电池放电';
+          document.getElementById('upsPercent').textContent = pct.toFixed(1) + '%（' + chg + '）';
+          document.getElementById('upsDetail').textContent =
+            Number(ups.bus_voltage_v || 0).toFixed(2) + ' V · ' +
+            Number(ups.current_ma || 0).toFixed(0) + ' mA · ' +
+            Number(ups.power_w || 0).toFixed(2) + ' W';
+          const bar = document.getElementById('upsBar');
+          bar.style.width = pct + '%';
+          bar.style.background = pct <= 15 ? 'var(--danger)' : (pct <= 35 ? 'var(--warn)' : 'var(--ok)');
+        } else {
+          document.getElementById('upsPercent').textContent = '不可用（' + (ups.error || '未检测到 I2C') + '）';
+          document.getElementById('upsDetail').textContent = '--';
+        }
+
+        const rtc = data.rtc || {};
+        if (rtc.available) {
+          const extra = rtc.temperature_c !== undefined ? (' · ' + rtc.temperature_c + '°C') : '';
+          document.getElementById('rtcDetail').textContent = rtc.rtc_time + ' (' + rtc.mode + ')' + extra;
+        } else {
+          document.getElementById('rtcDetail').textContent = '不可用（' + (rtc.error || '未启用') + '）';
+        }
+
+        document.getElementById('cfgServerUrl').value = data.server_url || '';
+        document.getElementById('cfgKey').value = data.download_key || '';
+        document.getElementById('cfgSelection').value = data.selection_mode || 'random';
+      } catch (e) {
+        showToast('读取状态失败：' + e, 4000);
+      }
+    }
+
+    async function runAction(url, body=null) {
+      setButtonsDisabled(true);
+      showToast('正在执行，请稍候（刷屏约需 12 秒）...', 15000);
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: body ? JSON.stringify(body) : '{}'
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        showToast('操作完成');
+        await loadStatus();
+      } catch (e) {
+        showToast('操作失败：' + e.message, 4500);
+      } finally {
+        setButtonsDisabled(false);
+      }
+    }
+
+    async function saveConfig() {
+      await runAction('/api/config', {
+        server_url: document.getElementById('cfgServerUrl').value.trim(),
+        download_key: document.getElementById('cfgKey').value.trim(),
+        selection_mode: document.getElementById('cfgSelection').value
+      });
+    }
+
+    loadStatus();
+  </script>
+</body>
+</html>
+"""
+
+
+def create_app(
+    config_path: Path = DEFAULT_CONFIG_PATH,
+    simulate_override: Optional[bool] = None,
+) -> Flask:
+    app = Flask(__name__)
+    client = InkTimePhotoPainterClient(config_path=config_path, simulate_override=simulate_override)
+
+    @app.get("/")
+    def index() -> Response:
+        return Response(PANEL_HTML, mimetype="text/html; charset=utf-8")
+
+    @app.get("/api/status")
+    def api_status():
+        status = client.get_status()
+        status["download_key"] = client.cfg.get("download_key", "")
+        return jsonify(status)
+
+    @app.get("/api/preview.png")
+    def api_preview():
+        status = client.get_status()
+        state = status.get("state") or {}
+        preview_str = state.get("last_preview_file") or ""
+        if preview_str:
+            p = Path(preview_str)
+            if p.exists() and p.is_file():
+                return send_file(p, mimetype="image/png", as_attachment=False)
+        # 仿真模式下回退展示 mock_epd_screen.png
+        mock_png = client.cache_dir / "mock_epd" / "mock_epd_screen.png"
+        if mock_png.exists() and mock_png.is_file():
+            return send_file(mock_png, mimetype="image/png", as_attachment=False)
+        abort(404)
+
+    @app.post("/api/refresh")
+    def api_refresh():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        idx = body.get("index")
+        force = bool(body.get("force", True))
+        try:
+            res = client.refresh(index=int(idx) if idx is not None else None, force=force)
+            return jsonify(res)
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 500
+
+    @app.post("/api/next")
+    def api_next():
+        try:
+            return jsonify(client.next_photo())
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 500
+
+    @app.post("/api/toggle-orientation")
+    def api_toggle_orientation():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        refresh_now = bool(body.get("refresh_now", True))
+        try:
+            return jsonify(client.toggle_orientation(refresh_now=refresh_now))
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 500
+
+    @app.post("/api/orientation")
+    def api_set_orientation():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        orient = str(body.get("orientation", "")).strip().lower()
+        if orient not in VALID_ORIENTATIONS:
+            return jsonify({"error": f"orientation 必须为 {VALID_ORIENTATIONS}"}), 400
+        refresh_now = bool(body.get("refresh_now", True))
+        try:
+            return jsonify(client.set_orientation(orient, refresh_now=refresh_now))
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 500
+
+    @app.post("/api/toggle-rotate180")
+    def api_toggle_rotate180():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        refresh_now = bool(body.get("refresh_now", True))
+        try:
+            return jsonify(client.toggle_rotate_180(refresh_now=refresh_now))
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 500
+
+    @app.post("/api/clear")
+    def api_clear():
+        try:
+            return jsonify(client.clear_screen())
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 500
+
+    @app.post("/api/rtc/sync")
+    def api_rtc_sync():
+        res = sync_system_to_rtc()
+        if not res.get("ok"):
+            return jsonify({"error": res.get("stderr") or "hwclock 同步失败", **res}), 500
+        return jsonify(res)
+
+    @app.post("/api/config")
+    def api_update_config():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        cfg = client.reload_config()
+        if "server_url" in body:
+            cfg["server_url"] = str(body["server_url"]).strip().rstrip("/")
+        if "download_key" in body:
+            cfg["download_key"] = str(body["download_key"]).strip()
+        if "selection_mode" in body:
+            sel = str(body["selection_mode"]).strip().lower()
+            if sel not in VALID_SELECTION_MODES:
+                return jsonify({"error": f"selection_mode 必须为 {VALID_SELECTION_MODES}"}), 400
+            cfg["selection_mode"] = sel
+        if "orientation" in body:
+            orient = str(body["orientation"]).strip().lower()
+            if orient not in VALID_ORIENTATIONS:
+                return jsonify({"error": f"orientation 必须为 {VALID_ORIENTATIONS}"}), 400
+            cfg["orientation"] = orient
+        if "rotate_180" in body:
+            cfg["rotate_180"] = bool(body["rotate_180"])
+        if "skip_unchanged" in body:
+            cfg["skip_unchanged"] = bool(body["skip_unchanged"])
+
+        save_client_config(cfg, client.config_path)
+        client.reload_config()
+        return jsonify({"saved": True, "config": {k: cfg[k] for k in ("server_url", "orientation", "rotate_180", "selection_mode")}})
+
+    return app
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="InkTime PhotoPainter 本地轻量 Web 控制面板")
+    parser.add_argument("-c", "--config", default=str(DEFAULT_CONFIG_PATH))
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--simulate", action="store_true", default=None)
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+    cfg_path = Path(args.config)
+    app = create_app(config_path=cfg_path, simulate_override=True if args.simulate else None)
+    client = InkTimePhotoPainterClient(config_path=cfg_path)
+    host = args.host or str(client.cfg.get("web_host", "0.0.0.0"))
+    port = args.port or int(client.cfg.get("web_port", 8088))
+    logger.info("PhotoPainter Web 控制台启动: http://%s:%d/", host, port)
+    app.run(host=host, port=port, debug=False, threaded=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

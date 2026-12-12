@@ -6,6 +6,7 @@ __pycache__/
 
 # Virtual environment
 venv/
+.venv/
 
 # IDE
 .idea/
@@ -18,16 +19,19 @@ resources/fonts/
 
 # Sensitive config
 config.py
+rpi_photopainter/client_config.toml
 
-# Outputs
+# Outputs & runtime state
 output/
+logs/
+tmp/
+rpi_photopainter/cache/
+rpi_photopainter/state.json
 
 # Database
 filelist.txt
 .filelist_cache.txt
 *.db
-
-# Logs
 
 # Others
 test/

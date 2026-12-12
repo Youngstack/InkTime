@@ -1,0 +1,32 @@
+{
+  "server_url": "http://192.168.1.100:8765",
+  "download_key": "yourdownloadkey",
+  "orientation": "landscape",
+  "rotate_180": false,
+  "selection_mode": "random",
+  "daily_photo_quantity": 5,
+  "http_timeout_sec": 20.0,
+  "http_retries": 3,
+  "skip_unchanged": true,
+  "cache_dir": "./cache",
+  "state_path": "./state.json",
+  "lock_path": "/tmp/inktime_epd.lock",
+  "simulate": false,
+  "web_host": "0.0.0.0",
+  "web_port": 8088,
+  "ups": {
+    "enabled": true,
+    "i2c_bus": 1,
+    "i2c_addr": 67,
+    "low_battery_percent": 10.0,
+    "low_voltage_v": 3.30,
+    "consecutive_checks": 3,
+    "poll_interval_sec": 60,
+    "auto_shutdown": true
+  },
+  "rtc": {
+    "enabled": true,
+    "i2c_bus": 1,
+    "i2c_addr": 104
+  }
+}

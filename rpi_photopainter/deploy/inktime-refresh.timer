@@ -1,0 +1,11 @@
+[Unit]
+Description=InkTime PhotoPainter Daily Refresh Timer (08:00 & Boot)
+
+[Timer]
+OnBootSec=45s
+OnCalendar=*-*-* 08:00:00
+RandomizedDelaySec=60s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

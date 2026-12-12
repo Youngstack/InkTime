@@ -1,0 +1,12 @@
+[Unit]
+Description=InkTime PhotoPainter Daily E-Paper Refresh
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__INSTALL_DIR__
+ExecStart=__PYTHON_BIN__ -m rpi_photopainter.inktime_client refresh
+StandardOutput=journal
+StandardError=journal

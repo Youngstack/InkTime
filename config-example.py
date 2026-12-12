@@ -67,3 +67,24 @@ MEMORY_THRESHOLD = 70.0
 
 # 每日挑选的照片数量
 DAILY_PHOTO_QUANTITY = 5
+
+# =========================================================
+# Waveshare RPi Zero PhotoPainter (7.3" E6 六色墨水屏) 配置
+# =========================================================
+# 默认摆放方向："landscape"（横屏 800x480）或 "portrait"（竖屏 480x800）
+E6_DEFAULT_ORIENTATION = "landscape"
+
+# 每日渲染生成的方向列表：默认同时渲染横竖两版，方便树莓派端一键无感切换
+E6_RENDER_ORIENTATIONS = ["landscape", "portrait"]
+
+# E6 抖动调色板模式："calibrated"（按 E6 实测色值校准，照片观感更自然）或 "standard"（标准六色）
+E6_PALETTE_MODE = "calibrated"
+
+# 照片区域预处理参数（仅作用于照片，不影响底部黑白文字清晰度）
+E6_SATURATION = 1.20
+E6_CONTRAST = 1.05
+E6_SHARPNESS = 1.10
+
+# 照片裁剪模式："cover"（铺满居中裁剪，无黑边）或 "contain"（完整留白展示）
+E6_CROP_MODE = "cover"
+
