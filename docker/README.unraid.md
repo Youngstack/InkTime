@@ -6,28 +6,65 @@
 
 ## 一、快速部署（Unraid 终端 / SSH）
 
-### 1. 拉取代码并构建启动容器
+### 1. 拉取代码
 ```bash
 mkdir -p /mnt/user/appdata/inktime
 cd /mnt/user/appdata/inktime
 git clone https://github.com/Youngstack/InkTime.git repo
-cd repo/docker
+```
+> 若 Unraid 需通过局域网代理访问 GitHub（如 `http://192.168.1.64:20808`），可使用：
+> ```bash
+> git -c http.proxy="http://192.168.1.64:20808" -c https.proxy="http://192.168.1.64:20808" clone https://github.com/Youngstack/InkTime.git repo
+> ```
+
+### 2. 构建并启动容器
+
+#### 方式 A：原生 Docker 命令（推荐，Unraid 无需额外安装 Compose Manager）
+将下方 `PHOTO_DIR` 替换为你的实际相册路径（例如 `/mnt/user/Unraid/Pics`；若照片在群晖 NAS，可先用 Unassigned Devices 挂载 SMB 共享再填 `/mnt/remotes/<挂载名>`）：
+
+```bash
+cd /mnt/user/appdata/inktime/repo
+PHOTO_DIR="/mnt/user/photos"
+
+# 如无需代理，可省略 --build-arg 与 -e *_PROXY 参数
+PROXY="http://192.168.1.64:20808"
+
+docker build \
+  --build-arg HTTP_PROXY="$PROXY" \
+  --build-arg HTTPS_PROXY="$PROXY" \
+  --build-arg http_proxy="$PROXY" \
+  --build-arg https_proxy="$PROXY" \
+  -t inktime:latest \
+  -f docker/Dockerfile .
+
+docker rm -f inktime 2>/dev/null || true
+docker run -d \
+  --name inktime \
+  --restart unless-stopped \
+  -p 8765:8765 \
+  -e TZ=Asia/Shanghai \
+  -e HTTP_PROXY="$PROXY" \
+  -e HTTPS_PROXY="$PROXY" \
+  -e http_proxy="$PROXY" \
+  -e https_proxy="$PROXY" \
+  -e NO_PROXY="localhost,127.0.0.1,192.168.0.0/16" \
+  -v /mnt/user/appdata/inktime:/data \
+  -v "${PHOTO_DIR}:/photos:ro" \
+  inktime:latest
 ```
 
-编辑 `docker-compose.unraid.yml`，把 `/mnt/user/photos:/photos:ro` 改成你真实的相册路径：
-- 若照片在 Unraid 本地共享文件夹：例如 `/mnt/user/photos:/photos:ro`
-- 若照片在群晖 NAS 上：先在 Unraid 安装 **Unassigned Devices** 插件挂载群晖 SMB 共享，再填挂载路径如 `/mnt/remotes/SYNOLOGY_photo:/photos:ro`
-
-启动容器（首次会自动构建镜像并在 `/mnt/user/appdata/inktime/config.py` 生成初始配置）：
+#### 方式 B：Docker Compose（如已安装 Compose Manager 插件）
+编辑 `docker/docker-compose.unraid.yml` 中的相册挂载路径后执行：
 ```bash
+cd /mnt/user/appdata/inktime/repo/docker
 docker compose -f docker-compose.unraid.yml up -d --build
 ```
 
 ---
 
-## 二、配置 VLM 视觉模型与下载口令
+## 二、配置 VLM 视觉模型、字体与下载口令
 
-编辑 `/mnt/user/appdata/inktime/config.py`：
+容器首次启动会自动生成 `/mnt/user/appdata/inktime/config.py`，编辑它：
 
 1. **修改下载口令 `DOWNLOAD_KEY`**（需与树莓派 Web 控制台里填的一致）：
    ```python
@@ -37,8 +74,9 @@ docker compose -f docker-compose.unraid.yml up -d --build
 2. **配置视觉模型 `API_CHANNELS`**（支持多渠道自动故障切换）：
 
    > **重要说明**：
-   > - ChatGPT / Gemini 网页订阅账号的 **OAuth 登录态**无法直接用于服务端批量调用；推荐使用 **Google AI Studio 官方免费/低价 API Key**（原生支持 OpenAI 兼容接口）。
-   > - DeepSeek 官方 API 目前为纯文本模型，**不支持图片输入**；如需国产低成本/免费视觉模型，可作为备选接入 **智谱 `glm-4v-flash`（免费）** 或 **阿里云百炼 `qwen-vl-plus`**。
+   > - 推荐使用 **Google AI Studio 官方 Gemini API Key**（Google AI Pro 主订阅账号每月可领 \$10 API 抵扣金，且 Paid Tier 不用于模型训练，更保护相册隐私）。
+   > - `gemini-2.5-flash` 已下线，请使用 **`gemini-3.5-flash-lite`** 或 **`gemini-4-hydrogen`**。
+   > - DeepSeek 官方 API 目前为纯文本模型，**不支持图片输入**；如需国产低成本/免费视觉备选，可接入 **智谱 `glm-4v-flash`** 或 **阿里云百炼 `qwen-vl-plus`**。
 
    ```python
    API_CHANNELS = [
@@ -47,18 +85,19 @@ docker compose -f docker-compose.unraid.yml up -d --build
        {
            "api_url":    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
            "api_key":    "AIzaSyXXXXXXXXXXXX",
-           "model_name": "gemini-2.5-flash",
+           "model_name": "gemini-3.5-flash-lite",
        },
-       # 渠道 2（可选备选）：智谱 GLM-4V-Flash（免费视觉模型）或阿里云百炼 Qwen-VL
-       # {
-       #     "api_url":    "https://open.bigmodel.cn/api/paas/v4/chat/completions",
-       #     "api_key":    "你的智谱Key",
-       #     "model_name": "glm-4v-flash",
-       # },
    ]
    ```
 
-3. 修改后重启容器生效：
+3. **（可选）配置自定义中文字体**（如霞鹜文楷 `LXGWWenKai-Regular.ttf`）：
+   - 将 `.ttf` / `.otf` / `.ttc` 字体文件放入 `/mnt/user/appdata/inktime/fonts/`（容器内映射为 `/data/fonts/`）。
+   - 若目录中只有一个字体文件，`FONT_PATH = ""` 会自动识别加载；若放入多个字体，可在 `config.py` 中指定容器内路径：
+     ```python
+     FONT_PATH = "/data/fonts/LXGWWenKai-Regular.ttf"
+     ```
+
+4. 修改后重启容器生效：
    ```bash
    docker restart inktime
    ```
@@ -68,28 +107,29 @@ docker compose -f docker-compose.unraid.yml up -d --build
 ## 三、首次分析照片、渲染并打通树莓派
 
 ```bash
-# 1) 首次小批量试跑（可在 config.py 临时设 BATCH_LIMIT = 20 验证 API 联通，通了再改回 None 全量跑）
-docker exec -it inktime inktime-analyze -j 2 --debug
+# 1) 首次小批量试跑（可在 config.py 临时设 BATCH_LIMIT = 10 验证联通，通了再改回 None 全量跑）
+docker exec -it inktime inktime-analyze -j 4 --debug
 
 # 2) 生成今日 7.3" E6 六色横屏 + 竖屏双版本产物
 docker exec -it inktime inktime-render
 ```
 
 1. 电脑浏览器打开 `http://<Unraid_IP>:8765/review`，即可浏览打分结果并在 `/sim` 预览 **7.3" E6 六色横/竖屏** 效果。
-2. 打开树莓派控制台 `http://192.168.1.195:8088/`：
+2. 打开树莓派控制台 `http://<树莓派IP>:8088/`：
    - **InkTime 服务端地址**填：`http://<Unraid_IP>:8765`
    - **下载口令**填：与上面一致的 `DOWNLOAD_KEY`
    - 点击 **保存配置** → 点击 **强制重新拉取刷新** → 等待约 12 秒，第一张真实回忆照片就会出现在 7.3 寸 E6 墨水屏上！
 
 ---
 
-## 四、Unraid 每日自动更新（User Scripts 插件）
+## 四、Unraid 每日自动更新（推荐：原生持久化 Cron，无需额外插件）
 
-在 Unraid 应用市场安装 **User Scripts** 插件，新建脚本设为 **Custom (`0 5 * * *`)**（每天凌晨 5 点执行，早于树莓派 8 点刷新）：
+Unraid 6.4+ 会自动加载 `/boot/config/plugins/dynamix/*.cron` 并写入 `/etc/cron.d/root`（重启永久生效）。在 Unraid 终端运行以下几行即可在每天凌晨 **05:00** 自动增量分析新照片并渲染当日 E6 双方向产物（早于树莓派 08:00 刷新）：
 
 ```bash
-#!/bin/bash
-# 增量分析新增照片 + 生成今日 E6 横/竖屏照片
-docker exec inktime inktime-analyze -j 2
-docker exec inktime inktime-render
+cat <<'EOF' > /boot/config/plugins/dynamix/inktime.cron
+# 每天凌晨 5:00 增量分析新增照片并生成当日 7.3" E6 横/竖屏照片
+0 5 * * * /usr/bin/docker exec inktime inktime-analyze -j 2 >> /mnt/user/appdata/inktime/logs/cron.log 2>&1 && /usr/bin/docker exec inktime inktime-render >> /mnt/user/appdata/inktime/logs/cron.log 2>&1
+EOF
+update_cron && grep inktime /etc/cron.d/root
 ```
