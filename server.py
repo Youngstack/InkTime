@@ -12,6 +12,7 @@ import html
 import threading
 import config as cfg
 from io import BytesIO
+from analyze_task_manager import AnalyzeTaskManager
 from legacy import render_daily_photo as rdp
 import render_daily_photo_73e as rdp73e
 
@@ -2198,6 +2199,59 @@ def rpi_73e_random_png(key: str, orientation: str):
         abort(404)
     p = BIN_OUTPUT_DIR / "73e" / orientation / "random.png"
     return _send_static_file(p)
+
+
+ANALYZE_MANAGER = AnalyzeTaskManager(root_dir=ROOT_DIR, db_path=DB_PATH)
+
+
+def _handle_analyze_start():
+    body = request.get_json(silent=True) or {}
+    try:
+        concurrency = int(body.get("concurrency", 2))
+    except Exception:
+        concurrency = 2
+    auto_render = bool(body.get("auto_render", True))
+    started, status = ANALYZE_MANAGER.start(concurrency=concurrency, auto_render=auto_render)
+    return jsonify({"started": started, **status}), (200 if started else 409)
+
+
+@app.post("/static/inktime/<key>/73e/analyze/start")
+def rpi_73e_analyze_start(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_analyze_start()
+
+
+@app.get("/static/inktime/<key>/73e/analyze/status")
+def rpi_73e_analyze_status(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return jsonify(ANALYZE_MANAGER.get_status())
+
+
+@app.post("/static/inktime/<key>/73e/analyze/cancel")
+def rpi_73e_analyze_cancel(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return jsonify(ANALYZE_MANAGER.cancel())
+
+
+@app.post("/api/analyze/start")
+def webui_analyze_start():
+    _require_webui_enabled()
+    return _handle_analyze_start()
+
+
+@app.get("/api/analyze/status")
+def webui_analyze_status():
+    _require_webui_enabled()
+    return jsonify(ANALYZE_MANAGER.get_status())
+
+
+@app.post("/api/analyze/cancel")
+def webui_analyze_cancel():
+    _require_webui_enabled()
+    return jsonify(ANALYZE_MANAGER.cancel())
 
 
 @app.get("/files/")
