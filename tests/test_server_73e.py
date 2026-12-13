@@ -231,6 +231,16 @@ class TestServer73E(unittest.TestCase):
             self.assertEqual(rp.status_code, 200)
             self.assertEqual(Image.open(io.BytesIO(rp.data)).size, expected_size)
 
+    def test_73e_analyze_routes_auth_and_status(self) -> None:
+        self.assertEqual(self.client.get("/static/inktime/wrongkey/73e/analyze/status").status_code, 404)
+        self.assertEqual(self.client.post("/static/inktime/wrongkey/73e/analyze/start", json={}).status_code, 404)
+
+        r_st = self.client.get("/static/inktime/testsecretkey/73e/analyze/status")
+        self.assertEqual(r_st.status_code, 200)
+        data = r_st.get_json()
+        self.assertEqual(data["status"], "idle")
+        self.assertEqual(data["db_analyzed_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

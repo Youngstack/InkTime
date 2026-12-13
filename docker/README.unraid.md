@@ -122,14 +122,20 @@ docker exec -it inktime inktime-render
 
 ---
 
-## 四、Unraid 每日自动更新（推荐：原生持久化 Cron，无需额外插件）
+## 四、Unraid 每日自动更新（推荐：原生持久化 Cron + 离线渲染解耦）
 
-Unraid 6.4+ 会自动加载 `/boot/config/plugins/dynamix/*.cron` 并写入 `/etc/cron.d/root`（重启永久生效）。在 Unraid 终端运行以下几行即可在每天凌晨 **05:00** 自动增量分析新照片并渲染当日 E6 双方向产物（早于树莓派 08:00 刷新）：
+Unraid 6.4+ 会自动加载 `/boot/config/plugins/dynamix/*.cron` 并写入 `/etc/cron.d/root`（重启永久生效）。
+
+> **重要提示**：`inktime-render`（每日选片 + 6 色渲染）**100% 离线运行**，不依赖外网或代理电脑；只有 `inktime-analyze`（调用 Gemini 分析新增照片）需要联网。因此强烈建议将两者**解耦或错峰**，避免夜间代理电脑休眠导致凌晨无法换图：
 
 ```bash
 cat <<'EOF' > /boot/config/plugins/dynamix/inktime.cron
-# 每天凌晨 5:00 增量分析新增照片并生成当日 7.3" E6 横/竖屏照片
-0 5 * * * /usr/bin/docker exec inktime inktime-analyze -j 2 >> /mnt/user/appdata/inktime/logs/cron.log 2>&1 && /usr/bin/docker exec inktime inktime-render >> /mnt/user/appdata/inktime/logs/cron.log 2>&1
+# 每天凌晨 5:00：纯离线渲染当日 7.3" E6 横/竖屏照片（不依赖外网/代理，100% 准时生效）
+0 5 * * * /usr/bin/docker exec inktime inktime-render >> /mnt/user/appdata/inktime/logs/cron.log 2>&1
+# 每天晚间 22:00：错峰增量分析新上传的照片（使用 ; 分隔，分析失败也不影响任何渲染）
+0 22 * * * /usr/bin/docker exec inktime inktime-analyze -j 2 >> /mnt/user/appdata/inktime/logs/cron.log 2>&1 ; /usr/bin/docker exec inktime inktime-render >> /mnt/user/appdata/inktime/logs/cron.log 2>&1
 EOF
 update_cron && grep inktime /etc/cron.d/root
 ```
+
+此外，平时上传完新照片后，也可以直接打开树莓派 Web 控制台（`http://<树莓派IP>:8088/`），点击 **「扫描并分析新照片」** 手动触发 Unraid 分析并实时查看入库进度、剩余时间与最新 AI 文案，无需 SSH 登录 NAS。

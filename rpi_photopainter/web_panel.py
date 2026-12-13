@@ -107,6 +107,32 @@ PANEL_HTML = """<!DOCTYPE html>
       padding: 10px 16px; border-radius: 999px; font-size: 13px; display: none; z-index: 99;
       box-shadow: 0 10px 30px rgba(0,0,0,0.45);
     }
+    .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; }
+    .card-head .card-title { margin: 0; }
+    .chip {
+      font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+      background: rgba(255,255,255,0.08); color: var(--muted); border: 1px solid var(--line);
+    }
+    .chip.running { background: rgba(91,157,255,0.18); color: #b8d6ff; border-color: rgba(91,157,255,0.45); }
+    .chip.ok { background: rgba(56,211,159,0.16); color: #8ef0cb; border-color: rgba(56,211,159,0.4); }
+    .chip.warn { background: rgba(246,196,83,0.16); color: #fae09b; border-color: rgba(246,196,83,0.4); }
+    .chip.err { background: rgba(240,106,106,0.16); color: #ffb4b4; border-color: rgba(240,106,106,0.4); }
+    .analyze-opts {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin: 12px 0; font-size: 13px; color: var(--muted);
+    }
+    .analyze-opts label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .analyze-opts select {
+      padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line);
+      background: #10131a; color: var(--text); font-size: 13px;
+    }
+    .log-details { margin-top: 12px; }
+    .log-details summary { font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+    .log-box {
+      margin: 8px 0 0; padding: 10px 12px; border-radius: 10px; background: #0c0f15;
+      border: 1px solid var(--line); color: #c7d0dd; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px; line-height: 1.5; max-height: 200px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+    }
     @media (max-width: 480px) { .btn-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -137,6 +163,37 @@ PANEL_HTML = """<!DOCTYPE html>
         <button id="btnRtcSync" onclick="runAction('/api/rtc/sync')">同步系统时间到 RTC</button>
         <button class="danger" id="btnClear" style="grid-column: 1 / -1;" onclick="if(confirm('确认清屏刷白？')) runAction('/api/clear')">清屏保养</button>
       </div>
+    </div>
+
+    <div class="card" id="analyzeCard">
+      <div class="card-head">
+        <div class="card-title">相册入库与 AI 分析（Unraid 服务端）</div>
+        <span class="chip" id="analyzeChip">检查中...</span>
+      </div>
+      <div class="kv">
+        <div class="k">当前阶段</div><div id="analyzePhase">--</div>
+        <div class="k">入库进度</div><div id="analyzeProgress">--</div>
+        <div class="k">最新照片</div><div id="analyzeFile">--</div>
+      </div>
+      <div class="bar-track"><div class="bar-fill" id="analyzeBar"></div></div>
+      <div class="analyze-opts">
+        <label><input type="checkbox" id="chkAutoRender" checked /> 分析完成后自动刷新今日 6 色渲染</label>
+        <label>并发
+          <select id="selAnalyzeConc">
+            <option value="1">1 线程</option>
+            <option value="2" selected>2 线程（推荐）</option>
+            <option value="4">4 线程</option>
+          </select>
+        </label>
+      </div>
+      <div class="btn-grid">
+        <button class="primary" id="btnAnalyzeStart" onclick="startAnalyze()">扫描并分析新照片</button>
+        <button class="danger" id="btnAnalyzeCancel" onclick="cancelAnalyze()" disabled>停止分析任务</button>
+      </div>
+      <details class="log-details">
+        <summary>查看服务端实时分析日志</summary>
+        <pre class="log-box" id="analyzeLogs">暂无日志</pre>
+      </details>
     </div>
 
     <div class="card">
@@ -182,7 +239,8 @@ PANEL_HTML = """<!DOCTYPE html>
     }
 
     function setButtonsDisabled(disabled) {
-      document.querySelectorAll('button').forEach(b => b.disabled = disabled);
+      document.querySelectorAll('#btnRandom,#btnToggleOrient,#btnNext,#btnRefresh,#btnRotate180,#btnRtcSync,#btnClear')
+        .forEach(b => b.disabled = disabled);
     }
 
     async function loadStatus() {
@@ -280,7 +338,141 @@ PANEL_HTML = """<!DOCTYPE html>
       });
     }
 
+    let __analyzePollTimer = null;
+    let __prevAnalyzeStatus = null;
+
+    function renderAnalyzeStatus(d) {
+      const st = d.status || 'idle';
+      const isRunning = (st === 'running' || st === 'rendering');
+      const chip = document.getElementById('analyzeChip');
+      const chipMap = {
+        idle: ['空闲 · 已入库 ' + (d.db_analyzed_count ?? '--') + ' 张', ''],
+        running: ['分析中 ' + Number(d.percent || 0).toFixed(1) + '%', 'running'],
+        rendering: ['正在重新渲染...', 'running'],
+        completed: ['已完成 · 共 ' + (d.db_analyzed_count ?? '--') + ' 张', 'ok'],
+        canceled: ['已手动停止', 'warn'],
+        failed: ['执行失败', 'err'],
+      };
+      const [label, cls] = chipMap[st] || [st, ''];
+      chip.textContent = label;
+      chip.className = 'chip' + (cls ? (' ' + cls) : '');
+
+      document.getElementById('analyzePhase').textContent = d.phase || '空闲';
+
+      const progParts = [];
+      if (d.batch_total > 0) {
+        progParts.push('本批 ' + (d.batch_done || 0) + '/' + d.batch_total);
+      }
+      if (d.overall_total > 0) {
+        progParts.push('总计 ' + (d.overall_done || 0) + '/' + d.overall_total + ' (' + Number(d.percent || 0).toFixed(1) + '%)');
+      } else if (d.db_analyzed_count !== undefined) {
+        progParts.push('已入库 ' + d.db_analyzed_count + ' 张');
+      }
+      if (isRunning && d.eta) progParts.push('预计剩余 ' + d.eta);
+      if (d.elapsed_sec > 0 && !isRunning) progParts.push('耗时 ' + d.elapsed_sec + 's');
+      if (d.batch_failed > 0) progParts.push('失败 ' + d.batch_failed + ' 张');
+      document.getElementById('analyzeProgress').textContent = progParts.join(' · ') || '--';
+
+      const fileParts = [];
+      if (d.current_file) fileParts.push(d.current_file);
+      if (d.last_caption) fileParts.push('「' + d.last_caption + '」');
+      if (d.error) fileParts.push('错误：' + d.error);
+      document.getElementById('analyzeFile').textContent = fileParts.join(' · ') || '--';
+
+      const bar = document.getElementById('analyzeBar');
+      const pct = Math.max(0, Math.min(100, Number(d.percent || 0)));
+      bar.style.width = (st === 'idle' ? 0 : pct) + '%';
+      bar.style.background = st === 'failed' ? 'var(--danger)' : (st === 'canceled' ? 'var(--warn)' : (isRunning ? 'var(--accent)' : 'var(--ok)'));
+
+      document.getElementById('btnAnalyzeStart').disabled = isRunning;
+      document.getElementById('btnAnalyzeCancel').disabled = !isRunning;
+
+      const logsEl = document.getElementById('analyzeLogs');
+      if (Array.isArray(d.logs) && d.logs.length > 0) {
+        logsEl.textContent = d.logs.join('\\n');
+        logsEl.scrollTop = logsEl.scrollHeight;
+      }
+
+      if (__prevAnalyzeStatus && (__prevAnalyzeStatus === 'running' || __prevAnalyzeStatus === 'rendering') && !isRunning) {
+        if (st === 'completed') {
+          showToast(d.phase || '照片分析完成！', 4000);
+          loadStatus();
+        } else if (st === 'failed') {
+          showToast('分析失败：' + (d.error || d.phase), 5000);
+        } else if (st === 'canceled') {
+          showToast('分析任务已停止', 3000);
+        }
+      }
+      __prevAnalyzeStatus = st;
+
+      if (isRunning) {
+        if (!__analyzePollTimer) {
+          __analyzePollTimer = setInterval(pollAnalyzeStatus, 2000);
+        }
+      } else if (__analyzePollTimer) {
+        clearInterval(__analyzePollTimer);
+        __analyzePollTimer = null;
+      }
+    }
+
+    async function pollAnalyzeStatus() {
+      try {
+        const res = await fetch('/api/analyze/status');
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        renderAnalyzeStatus(data);
+      } catch (e) {
+        document.getElementById('analyzeChip').textContent = '服务端未连接';
+        document.getElementById('analyzeChip').className = 'chip warn';
+        document.getElementById('analyzePhase').textContent = '无法连接 Unraid 服务端：' + e.message;
+        if (__analyzePollTimer) {
+          clearInterval(__analyzePollTimer);
+          __analyzePollTimer = null;
+        }
+      }
+    }
+
+    async function startAnalyze() {
+      const concurrency = Number(document.getElementById('selAnalyzeConc').value || 2);
+      const autoRender = document.getElementById('chkAutoRender').checked;
+      document.getElementById('btnAnalyzeStart').disabled = true;
+      showToast('正在向 Unraid 下发照片分析任务...', 3000);
+      try {
+        const res = await fetch('/api/analyze/start', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({concurrency: concurrency, auto_render: autoRender})
+        });
+        const data = await res.json();
+        if (res.status === 409) {
+          showToast('已有分析任务正在运行，已同步进度', 3000);
+          renderAnalyzeStatus(data);
+          return;
+        }
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        showToast('分析任务已启动，正在实时刷新进度', 3000);
+        renderAnalyzeStatus(data);
+      } catch (e) {
+        showToast('启动分析失败：' + e.message, 4500);
+        document.getElementById('btnAnalyzeStart').disabled = false;
+      }
+    }
+
+    async function cancelAnalyze() {
+      if (!confirm('确认停止当前照片分析任务？（已分析入库的照片会保留）')) return;
+      try {
+        const res = await fetch('/api/analyze/cancel', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        showToast('已发送停止指令', 2600);
+        renderAnalyzeStatus(data);
+      } catch (e) {
+        showToast('停止失败：' + e.message, 4500);
+      }
+    }
+
     loadStatus();
+    pollAnalyzeStatus();
   </script>
 </body>
 </html>
@@ -343,6 +535,34 @@ def create_app(
             return jsonify(client.random_photo())
         except Exception as exc:
             return jsonify({"error": str(exc)}), 500
+
+    @app.post("/api/analyze/start")
+    def api_analyze_start():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        try:
+            concurrency = int(body.get("concurrency", 2))
+        except Exception:
+            concurrency = 2
+        auto_render = bool(body.get("auto_render", True))
+        try:
+            code, data = client.start_server_analyze(concurrency=concurrency, auto_render=auto_render)
+            return jsonify(data), code
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 502
+
+    @app.get("/api/analyze/status")
+    def api_analyze_status():
+        try:
+            return jsonify(client.get_server_analyze_status())
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 502
+
+    @app.post("/api/analyze/cancel")
+    def api_analyze_cancel():
+        try:
+            return jsonify(client.cancel_server_analyze())
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 502
 
     @app.post("/api/toggle-orientation")
     def api_toggle_orientation():

@@ -595,6 +595,42 @@ class InkTimePhotoPainterClient:
             "rtc": rtc,
         }
 
+    def start_server_analyze(
+        self,
+        concurrency: int = 2,
+        auto_render: bool = True,
+    ) -> Tuple[int, Dict[str, Any]]:
+        """触发服务端后台照片扫描与 AI 分析任务，返回 (http_status, json_body)。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/analyze/start"
+        timeout = max(float(self.cfg["http_timeout_sec"]), 10.0)
+        resp = requests.post(
+            url,
+            json={"concurrency": int(concurrency), "auto_render": bool(auto_render)},
+            timeout=timeout,
+        )
+        if resp.status_code not in (200, 409):
+            resp.raise_for_status()
+        return resp.status_code, resp.json()
+
+    def get_server_analyze_status(self) -> Dict[str, Any]:
+        """查询服务端后台照片分析任务实时进度。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/analyze/status"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 10.0)
+        resp = requests.get(url, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def cancel_server_analyze(self) -> Dict[str, Any]:
+        """停止服务端当前正在执行的照片分析任务。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/analyze/cancel"
+        timeout = max(float(self.cfg["http_timeout_sec"]), 10.0)
+        resp = requests.post(url, json={}, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="InkTime RPi Zero PhotoPainter (7.3\" E6) 客户端")

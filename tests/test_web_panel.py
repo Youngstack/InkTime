@@ -31,17 +31,54 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
     db_path: Path
     out_root: Path
     expected_random_path: str
+    expected_analyze_prefix: str
+    analyze_state: dict
 
     def log_message(self, format, *args):  # noqa: A002
         pass
 
-    def do_POST(self):  # noqa: N802
-        if self.path != self.expected_random_path:
-            self.send_error(404)
+    def _send_json(self, code: int, data: dict) -> None:
+        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):  # noqa: N802
+        if self.path == f"{self.expected_analyze_prefix}/status":
+            self._send_json(200, self.analyze_state)
             return
+        super().do_GET()
+
+    def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw = self.rfile.read(length) if length > 0 else b"{}"
         body = json.loads(raw.decode("utf-8") or "{}")
+
+        if self.path == f"{self.expected_analyze_prefix}/start":
+            self.analyze_state.update(
+                {
+                    "status": "running",
+                    "phase": "正在 AI 分析新增照片（共 2 张）...",
+                    "concurrency": int(body.get("concurrency", 2)),
+                    "auto_render": bool(body.get("auto_render", True)),
+                    "batch_total": 2,
+                    "batch_done": 1,
+                    "percent": 50.0,
+                }
+            )
+            self._send_json(200, {"started": True, **self.analyze_state})
+            return
+
+        if self.path == f"{self.expected_analyze_prefix}/cancel":
+            self.analyze_state.update({"status": "canceled", "phase": "任务已手动停止"})
+            self._send_json(200, self.analyze_state)
+            return
+
+        if self.path != self.expected_random_path:
+            self.send_error(404)
+            return
         exclude = body.get("exclude") or []
         meta = r73.render_random_photo_on_demand(
             exclude_ids=exclude,
@@ -50,12 +87,7 @@ class _QuietHandler(http.server.SimpleHTTPRequestHandler):
             db_path=self.db_path,
             output_root=self.out_root,
         )
-        payload = json.dumps(meta, ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        self._send_json(200, meta)
 
 
 class TestWebPanel(unittest.TestCase):
@@ -116,6 +148,14 @@ class TestWebPanel(unittest.TestCase):
         _BoundHandler.db_path = db_path
         _BoundHandler.out_root = out_root
         _BoundHandler.expected_random_path = f"/static/inktime/{self.key}/73e/random"
+        _BoundHandler.expected_analyze_prefix = f"/static/inktime/{self.key}/73e/analyze"
+        _BoundHandler.analyze_state = {
+            "status": "idle",
+            "phase": "空闲",
+            "db_analyzed_count": 3,
+            "percent": 0.0,
+            "logs": [],
+        }
 
         handler = lambda *a, **kw: _BoundHandler(*a, directory=str(web_root), **kw)
         self.httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
@@ -154,12 +194,13 @@ class TestWebPanel(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_panel_ui_and_actions(self) -> None:
-        # 1) 首页 HTML 可访问且含全库随机按钮
+        # 1) 首页 HTML 可访问且含全库随机按钮与手动分析照片卡片
         r_home = self.client.get("/")
         self.assertEqual(r_home.status_code, 200)
         html_txt = r_home.data.decode("utf-8")
         self.assertIn("一键切换横/竖屏", html_txt)
         self.assertIn("全库随机换一张", html_txt)
+        self.assertIn("扫描并分析新照片", html_txt)
 
         # 2) 首次刷新
         r_ref = self.client.post("/api/refresh", json={"index": 0, "force": True})
@@ -213,12 +254,27 @@ class TestWebPanel(unittest.TestCase):
         self.assertEqual(r_rot_rand.get_json()["photo_id"], last_rand_id)
         self.assertFalse(r_rot_rand.get_json()["rotate_180"])
 
-        # 9) 在线保存配置
+        # 9) 手动触发服务端分析照片 + 查询进度 + 取消任务代理链路
+        r_a0 = self.client.get("/api/analyze/status")
+        self.assertEqual(r_a0.status_code, 200)
+        self.assertEqual(r_a0.get_json()["status"], "idle")
+
+        r_a1 = self.client.post("/api/analyze/start", json={"concurrency": 2, "auto_render": True})
+        self.assertEqual(r_a1.status_code, 200)
+        self.assertTrue(r_a1.get_json()["started"])
+        self.assertEqual(r_a1.get_json()["status"], "running")
+        self.assertEqual(r_a1.get_json()["percent"], 50.0)
+
+        r_a2 = self.client.post("/api/analyze/cancel", json={})
+        self.assertEqual(r_a2.status_code, 200)
+        self.assertEqual(r_a2.get_json()["status"], "canceled")
+
+        # 10) 在线保存配置
         r_cfg = self.client.post("/api/config", json={"selection_mode": "random"})
         self.assertEqual(r_cfg.status_code, 200)
         self.assertEqual(load_client_config(self.cfg_path)["selection_mode"], "random")
 
-        # 10) 状态接口包含 UPS/RTC 与最新随机状态
+        # 11) 状态接口包含 UPS/RTC 与最新随机状态
         r_st = self.client.get("/api/status")
         self.assertEqual(r_st.status_code, 200)
         st = r_st.get_json()
