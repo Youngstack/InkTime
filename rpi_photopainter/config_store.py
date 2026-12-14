@@ -31,6 +31,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "boot_network_wait_sec": 20,
     "skip_unchanged": True,
     "low_battery_skip_refresh": True,
+    "telemetry_enabled": True,
+    "telemetry_interval_sec": 900,
     "cache_dir": "./cache",
     "state_path": "./state.json",
     "lock_path": "/tmp/inktime_epd.lock",

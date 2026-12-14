@@ -68,7 +68,7 @@ fi
 
 # 5) 赋予用户 SPI / I2C / GPIO 组权限 + 最小权限免密关机/校时 sudoers
 echo "[5/7] 检查用户组权限与 UPS/RTC 最小免密权限..."
-for grp in spi i2c gpio; do
+for grp in spi i2c gpio systemd-journal adm; do
   if getent group "$grp" >/dev/null 2>&1; then
     sudo usermod -aG "$grp" "$RUN_USER" || true
   fi
