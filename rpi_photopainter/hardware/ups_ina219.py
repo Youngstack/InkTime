@@ -167,12 +167,14 @@ class UPSProtectionGuard:
         consecutive_checks: int = 3,
         auto_shutdown: bool = True,
         shutdown_fn: Optional[Callable[[], None]] = None,
+        pre_shutdown_fn: Optional[Callable[[], None]] = None,
     ) -> None:
         self.low_battery_percent = low_battery_percent
         self.low_voltage_v = low_voltage_v
         self.consecutive_checks = max(1, consecutive_checks)
         self.auto_shutdown = auto_shutdown
         self._shutdown_fn = shutdown_fn or self._default_shutdown
+        self._pre_shutdown_fn = pre_shutdown_fn
         self.low_streak = 0
 
     @staticmethod
@@ -219,6 +221,11 @@ class UPSProtectionGuard:
         if self.low_streak >= self.consecutive_checks:
             triggered = True
             if self.auto_shutdown:
+                if self._pre_shutdown_fn is not None:
+                    try:
+                        self._pre_shutdown_fn()
+                    except Exception as exc:
+                        logger.warning("关机前日志上报失败（已忽略，继续关机）: %s", exc)
                 self._shutdown_fn()
             else:
                 logger.warning("已达低电量阈值但 auto_shutdown=false，仅告警不关机")
@@ -231,32 +238,51 @@ class UPSProtectionGuard:
 
 
 def run_daemon(config_path: Path = DEFAULT_CONFIG_PATH) -> None:
+    from .telemetry import upload_device_report
+
     cfg = load_client_config(config_path)
     ups_cfg = cfg.get("ups", {})
     if not ups_cfg.get("enabled", True):
         logger.info("UPS 守护未启用，退出")
         return
 
+    telemetry_enabled = bool(cfg.get("telemetry_enabled", True))
+    telemetry_interval = max(60.0, float(cfg.get("telemetry_interval_sec", 900)))
+
+    def _send_pre_shutdown() -> None:
+        if telemetry_enabled:
+            logger.warning("低电量关机前尝试上报最后一次诊断日志至服务端...")
+            upload_device_report(
+                config_path=config_path,
+                event="low_battery_shutdown",
+                include_logs=True,
+                timeout=5.0,
+            )
+
     guard = UPSProtectionGuard(
-        low_battery_percent=float(ups_cfg.get("low_battery_percent", 10.0)),
-        low_voltage_v=float(ups_cfg.get("low_voltage_v", 3.30)),
+        low_battery_percent=float(ups_cfg.get("low_battery_percent", 15.0)),
+        low_voltage_v=float(ups_cfg.get("low_voltage_v", 3.45)),
         consecutive_checks=int(ups_cfg.get("consecutive_checks", 3)),
         auto_shutdown=bool(ups_cfg.get("auto_shutdown", True)),
+        pre_shutdown_fn=_send_pre_shutdown,
     )
     poll_sec = max(5.0, float(ups_cfg.get("poll_interval_sec", 60)))
     i2c_bus = int(ups_cfg.get("i2c_bus", 1))
     i2c_addr = int(ups_cfg.get("i2c_addr", 0x43))
 
     logger.info(
-        "启动 INA219 UPS 守护: bus=%d addr=0x%02X, 阈值<=%.1f%% 或 <=%.2fV (连续 %d 次), 周期 %.0fs",
+        "启动 INA219 UPS 守护: bus=%d addr=0x%02X, 阈值<=%.1f%% 或 <=%.2fV (连续 %d 次), 周期 %.0fs, 遥测上报=%s(%.0fs)",
         i2c_bus,
         i2c_addr,
         guard.low_battery_percent,
         guard.low_voltage_v,
         guard.consecutive_checks,
         poll_sec,
+        telemetry_enabled,
+        telemetry_interval,
     )
 
+    last_telemetry_monotonic = 0.0
     while True:
         reading = read_ups_status(i2c_bus=i2c_bus, addr=i2c_addr, enabled=True)
         if reading.available:
@@ -266,13 +292,21 @@ def run_daemon(config_path: Path = DEFAULT_CONFIG_PATH) -> None:
                 reading.percent,
                 reading.current_ma,
                 reading.power_w,
-                "充电中" if reading.is_charging else "放电中",
+                reading.power_state,
             )
             res = guard.evaluate(reading)
             if res["shutdown_triggered"] and guard.auto_shutdown:
                 break
         else:
             logger.warning("读取 INA219 失败: %s", reading.error)
+
+        now_mono = time.monotonic()
+        if telemetry_enabled and (last_telemetry_monotonic == 0.0 or (now_mono - last_telemetry_monotonic) >= telemetry_interval):
+            rep = upload_device_report(config_path=config_path, event="heartbeat", include_logs=True, timeout=6.0)
+            if rep.get("ok"):
+                logger.info("已上报心跳与运行日志 (journal=%d, kernel=%d)", rep.get("journal_lines", 0), rep.get("kernel_lines", 0))
+            last_telemetry_monotonic = now_mono
+
         time.sleep(poll_sec)
 
 

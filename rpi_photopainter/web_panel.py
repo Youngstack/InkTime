@@ -220,6 +220,10 @@ PANEL_HTML = """<!DOCTYPE html>
         <div class="k">最近刷新</div><div id="lastRefresh">--</div>
       </div>
       <div class="bar-track"><div class="bar-fill" id="upsBar"></div></div>
+      <div class="btn-grid" style="margin-top:12px;">
+        <button id="btnUploadLogs" onclick="uploadLogs()">上报诊断日志到服务端</button>
+        <button id="btnOpenDeviceCenter" onclick="openDeviceCenter()">打开服务端日志中心</button>
+      </div>
     </div>
 
     <div class="card">
@@ -389,6 +393,28 @@ PANEL_HTML = """<!DOCTYPE html>
       const show = inp.type === 'password';
       inp.type = show ? 'text' : 'password';
       btn.textContent = show ? '隐藏' : '显示';
+    }
+
+    async function uploadLogs() {
+      const btn = document.getElementById('btnUploadLogs');
+      btn.disabled = true;
+      showToast('正在打包并上报运行日志到 Unraid...', 4000);
+      try {
+        const res = await fetch('/api/upload-logs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        showToast('上报成功（服务日志 ' + (data.journal_lines || 0) + ' 行）', 3500);
+      } catch (e) {
+        showToast('上报失败：' + e.message, 4500);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function openDeviceCenter() {
+      const base = (document.getElementById('cfgServerUrl').value || '').trim().replace(/\/+$/, '');
+      if (!base) { showToast('请先配置 InkTime 服务端地址', 3000); return; }
+      window.open(base + '/device', '_blank');
     }
 
     async function runAction(url, body=null) {
@@ -698,6 +724,11 @@ def create_app(
     @app.get("/api/server-stats")
     def api_server_stats():
         return jsonify(client.get_server_stats())
+
+    @app.post("/api/upload-logs")
+    def api_upload_logs():
+        res = client.upload_diagnostics(event="manual", include_logs=True)
+        return jsonify(res), (200 if res.get("ok") else 502)
 
     @app.post("/api/config")
     def api_update_config():

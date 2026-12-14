@@ -4,9 +4,9 @@
 ![Display](https://img.shields.io/badge/Display-7.3%22%20E%20Ink%20Spectra%206%20(6--Color)-2f855a)
 ![Server](https://img.shields.io/badge/Server-Unraid%20NAS%20Docker-c05621)
 ![AI](https://img.shields.io/badge/VLM-Gemini%203.5%20Flash%20Lite-6b46c1)
-![Tests](https://img.shields.io/badge/Tests-25%2F25%20Passing-38a169)
+![Tests](https://img.shields.io/badge/Tests-29%2F29%20Passing-38a169)
 
-本项目基于开源项目 [dai-hongtao/InkTime](https://github.com/dai-hongtao/InkTime) 深度重构与全栈移植，将其从原版 **ESP32-S3 + 4 色墨水屏** 全面升级为 **Waveshare RPi Zero PhotoPainter（Raspberry Pi Zero 2 W + 7.3 寸 E Ink Spectra 6 六色墨水屏 + 板载 INA219 UPS + 板载 DS3231 RTC）**，并搭配 **Unraid NAS Docker 服务端 + Gemini 视觉大模型** 实现全自动每日 AI 选片、写诗、6 色渲染、手机一键切横竖屏、全库随机抽片与 Web 端实时进度分析入库。
+本项目基于开源项目 [dai-hongtao/InkTime](https://github.com/dai-hongtao/InkTime) 深度重构与全栈移植，将其从原版 **ESP32-S3 + 4 色墨水屏** 全面升级为 **Waveshare RPi Zero PhotoPainter（Raspberry Pi Zero 2 W + 7.3 寸 E Ink Spectra 6 六色墨水屏 + 板载 INA219 UPS + 板载 DS3231 RTC）**，并搭配 **Unraid NAS Docker 服务端 + Gemini 视觉大模型** 实现全自动每日 AI 选片、写诗、6 色渲染、手机一键切横竖屏、全库随机抽片、Web 端实时分析入库与远程运行日志诊断中心。
 
 > 快速导航：[Unraid Docker 服务端部署手册](./docker/README.unraid.md) ｜ [树莓派端部署与控制手册](./rpi_photopainter/README.md) ｜ [原上游 ESP32 文档归档](./legacy/README.upstream.md)
 
@@ -34,18 +34,19 @@ InkTime/
 ├── config-example.py              # [增强] 服务端配置模板（内置 7.3" E6 参数与 Gemini 渠道示例）
 ├── analyze_photos.py              # [增强] 相册并发 AI 视觉分析（兼容 Gemini Markdown 代码块 JSON）
 ├── analyze_task_manager.py        # [新增] 服务端后台照片分析任务管理（单实例锁、实时进度解析与取消）
+├── device_telemetry_store.py      # [新增] 树莓派远程运行日志/遥测存储与 Unraid /device 诊断中心
 ├── render_daily_photo_73e.py      # [新增] 7.3" E6 6 色双方向渲染器 + 全库按需随机渲染引擎
-├── server.py                      # [增强] Flask 分发服务（/73e 下载、全库随机、后台分析 API、6 色仿真）
+├── server.py                      # [增强] Waitress/Flask 服务（/73e 下载、全库随机、分析 API、/device 日志中心）
 ├── rpi_photopainter/              # [新增] Waveshare RPi Zero PhotoPainter 完整客户端套件
 │   ├── driver/                    #   7.3" Spectra 6 SPI 驱动（BCM 27 供电脚）+ Mock 仿真
-│   ├── hardware/                  #   板载 INA219 UPS 安全关机守护 + DS3231 RTC 免 root 读时
+│   ├── hardware/                  #   INA219 UPS 守护、DS3231 RTC、系统诊断与自动日志上报
 │   ├── deploy/                    #   一键安装脚本 install_rpi.sh + systemd 服务/定时器单元
-│   ├── inktime_client.py          #   C/S 拉图客户端、全库随机 50 张去重队列、横/竖屏与 180° 切换
-│   ├── web_panel.py               #   手机/局域网轻量控制面板 (:8088，含实时分析进度与日志)
+│   ├── inktime_client.py          #   C/S 拉图客户端、低电保护、全库随机去重、横/竖屏与 180° 切换
+│   ├── web_panel.py               #   手机/局域网轻量控制面板 (:8088，含实时分析进度与日志上报)
 │   └── README.md                  #   树莓派端详细部署手册
 ├── docker/                        # [新增] Unraid NAS Docker 服务端套件（Dockerfile / entrypoint / 手册）
 ├── scripts/                       # [新增] 服务端每日 7.3" E6 渲染脚本 daily_render_73e.sh
-├── tests/                         # [新增] 7 套单元与全链路集成测试（21/21 全通过）
+├── tests/                         # [新增] 8 套单元与全链路集成测试（29/29 全通过）
 ├── docs/images/                   # [新增] 项目架构与宣传配图素材
 ├── data/                          # 离线中文城市坐标库
 └── legacy/                        # [归档] 原上游 ESP32 固件、PCB、4色/13.3"旧脚本与原版 README
@@ -142,7 +143,8 @@ chmod +x rpi_photopainter/deploy/install_rpi.sh
 | **PR #6** | 全库随机抽片升级：服务端新增按需全库随机 6 色渲染接口、客户端 50 张去重队列与横竖屏无缝保持、Web 面板「全库随机换一张」主按钮 | 已合入 & 真机验证 |
 | **PR #7** | 仓库结构重构与新首页 README：原上游 ESP32/旧屏脚本归档至 `legacy/`，项目总结与 5 张配图升级为根目录首页 | 已合入 |
 | **PR #8** | Web 端手动照片分析与实时进度：新增后台分析管理器、进度条/ETA/AI 文案实时展示，以及 Unraid 离线渲染解耦 Cron | 已合入 & 真机验证 |
-| **PR #9** | 全栈稳定性深度优化：跨相册高分混选、Waitress 生产 WSGI + Docker HEALTHCHECK、UPS 低电免密关机与防欠压重启保护、WiFi 禁用省电、Web 硬件/网络/欠压诊断与口令遮罩（**25/25 测试通过**） | 已合入 & 测试通过 |
+| **PR #9** | 全栈稳定性深度优化：跨相册高分混选、Waitress 生产 WSGI + Docker HEALTHCHECK、UPS 低电免密关机与防欠压重启保护、WiFi 禁用省电、Web 硬件/网络/欠压诊断与口令遮罩 | 已合入 & 测试通过 |
+| **PR #10** | 树莓派运行日志自动上报与 Unraid `/device` 诊断中心：每 15 分钟心跳 + 定时刷屏后 + 低电关机前最后一次日志脱敏上报，树莓派离线后也能在 Unraid 一眼回溯电量/WiFi 轨迹与服务日志（**29/29 测试通过**） | 已合入 & 测试通过 |
 
 ---
 

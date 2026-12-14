@@ -13,6 +13,7 @@ import threading
 import config as cfg
 from io import BytesIO
 from analyze_task_manager import AnalyzeTaskManager
+from device_telemetry_store import DEVICE_DASHBOARD_HTML, DeviceTelemetryStore, MAX_REPORT_BYTES
 from legacy import render_daily_photo as rdp
 import render_daily_photo_73e as rdp73e
 
@@ -2298,6 +2299,49 @@ def rpi_73e_stats(key: str):
 def webui_stats():
     _require_webui_enabled()
     return jsonify(_build_server_stats())
+
+
+DEVICE_TELEMETRY_STORE = DeviceTelemetryStore(logs_dir=BIN_OUTPUT_DIR.parent / "logs")
+
+
+@app.post("/static/inktime/<key>/73e/device/report")
+def rpi_73e_device_report(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    if request.content_length and request.content_length > MAX_REPORT_BYTES:
+        return jsonify({"error": f"上报体超过大小限制 ({MAX_REPORT_BYTES} bytes)"}), 413
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "请求体必须为 JSON 对象"}), 400
+    res = DEVICE_TELEMETRY_STORE.save_report(payload, remote_ip=request.remote_addr or "")
+    return jsonify(res)
+
+
+@app.get("/static/inktime/<key>/73e/device/latest")
+def rpi_73e_device_latest(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    try:
+        limit = max(1, min(200, int(request.args.get("limit", "50"))))
+    except Exception:
+        limit = 50
+    return jsonify(DEVICE_TELEMETRY_STORE.get_latest_and_history(limit=limit))
+
+
+@app.get("/api/device/latest")
+def webui_device_latest():
+    _require_webui_enabled()
+    try:
+        limit = max(1, min(200, int(request.args.get("limit", "50"))))
+    except Exception:
+        limit = 50
+    return jsonify(DEVICE_TELEMETRY_STORE.get_latest_and_history(limit=limit))
+
+
+@app.get("/device")
+def webui_device_page():
+    _require_webui_enabled()
+    return Response(DEVICE_DASHBOARD_HTML, mimetype="text/html; charset=utf-8")
 
 
 @app.get("/files/")

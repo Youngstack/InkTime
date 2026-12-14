@@ -255,6 +255,35 @@ class TestServer73E(unittest.TestCase):
         self.assertEqual(st["daily_count"], 1)
         self.assertEqual(st["daily_target_date"], "2026-12-12")
 
+    def test_device_report_upload_and_dashboard_page(self) -> None:
+        # 错误 key 拒绝
+        self.assertEqual(self.client.post("/static/inktime/wrongkey/73e/device/report", json={}).status_code, 404)
+
+        sample = {
+            "reported_at": "2026-12-14T08:00:00+08:00",
+            "event": "scheduled_refresh",
+            "hostname": "inktime",
+            "ups": {"available": True, "percent": 76.5, "bus_voltage_v": 3.98, "current_ma": -210.0, "power_state": "discharging"},
+            "system": {"wifi_ssid": "Home24G", "wifi_signal_dbm": -54, "cpu_temp_c": 46.2, "uptime_human": "5小时 10分"},
+            "client_state": {"last_refresh_at": "2026-12-14T08:00:35", "last_source": "server", "last_error": ""},
+            "logs": {"journal": ["刷屏完成"], "kernel": []},
+        }
+        r_post = self.client.post("/static/inktime/testsecretkey/73e/device/report", json=sample)
+        self.assertEqual(r_post.status_code, 200)
+        self.assertTrue(r_post.get_json()["ok"])
+
+        r_latest = self.client.get("/static/inktime/testsecretkey/73e/device/latest")
+        self.assertEqual(r_latest.status_code, 200)
+        body = r_latest.get_json()
+        self.assertTrue(body["has_report"])
+        self.assertTrue(body["online"])
+        self.assertEqual(body["latest"]["hostname"], "inktime")
+        self.assertEqual(len(body["history"]), 1)
+
+        r_page = self.client.get("/device")
+        self.assertEqual(r_page.status_code, 200)
+        self.assertIn("远程诊断与日志中心", r_page.data.decode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

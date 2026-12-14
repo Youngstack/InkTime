@@ -679,10 +679,32 @@ class InkTimePhotoPainterClient:
         mode = self.cfg.get("scheduled_mode", "daily")
         if mode == "random" and server_ok:
             try:
-                return self.random_photo()
+                res = self.random_photo()
             except Exception as exc:
                 logger.warning("定时全库随机拉取失败，回退今日精选/本地缓存: %s", exc)
-        return self.refresh(index=None, force=False)
+                res = self.refresh(index=None, force=False)
+        else:
+            res = self.refresh(index=None, force=False)
+
+        if bool(self.cfg.get("telemetry_enabled", True)):
+            self.upload_diagnostics(event="scheduled_refresh", extra=res, include_logs=True)
+        return res
+
+    def upload_diagnostics(
+        self,
+        event: str = "manual",
+        extra: Optional[Dict[str, Any]] = None,
+        include_logs: bool = True,
+    ) -> Dict[str, Any]:
+        """主动向 InkTime 服务端上报当前硬件健康快照与近期运行日志。"""
+        from .hardware import upload_device_report
+
+        return upload_device_report(
+            config_path=self.config_path,
+            event=event,
+            extra=extra,
+            include_logs=include_logs,
+        )
 
     def get_server_stats(self) -> Dict[str, Any]:
         """轻量查询服务端状态与最近一次每日渲染信息（短超时，不阻塞面板）。"""
@@ -808,6 +830,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rot.add_argument("--no-refresh", action="store_true", help="仅修改配置，暂不立即刷屏")
 
     sub.add_parser("clear", help="清屏保养（刷白）")
+    sub.add_parser("upload-logs", help="立即向服务端上报运行日志与硬件健康快照")
     sub.add_parser("status", help="输出当前配置与最近刷新状态 JSON")
     return parser
 
@@ -842,6 +865,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         res = client.toggle_rotate_180(refresh_now=not args.no_refresh)
     elif args.command == "clear":
         res = client.clear_screen()
+    elif args.command == "upload-logs":
+        res = client.upload_diagnostics(event="manual")
     elif args.command == "status":
         res = client.get_status(include_server_stats=True)
     else:
