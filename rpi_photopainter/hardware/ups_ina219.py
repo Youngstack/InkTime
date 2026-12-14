@@ -162,8 +162,8 @@ class UPSProtectionGuard:
 
     def __init__(
         self,
-        low_battery_percent: float = 10.0,
-        low_voltage_v: float = 3.30,
+        low_battery_percent: float = 15.0,
+        low_voltage_v: float = 3.45,
         consecutive_checks: int = 3,
         auto_shutdown: bool = True,
         shutdown_fn: Optional[Callable[[], None]] = None,
@@ -177,8 +177,19 @@ class UPSProtectionGuard:
 
     @staticmethod
     def _default_shutdown() -> None:
-        logger.critical("执行低电量安全关机: sudo shutdown -h now")
-        subprocess.run(["sudo", "shutdown", "-h", "now"], check=False)
+        logger.critical("执行低电量安全关机: sudo -n /sbin/shutdown -h now")
+        proc = subprocess.run(
+            ["sudo", "-n", "/sbin/shutdown", "-h", "now"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            logger.error(
+                "安全关机命令执行失败 (rc=%d, stderr=%s)！请重新运行 install_rpi.sh 配置免密关机权限。",
+                proc.returncode,
+                proc.stderr.strip(),
+            )
 
     def evaluate(self, reading: UPSReading) -> Dict[str, Any]:
         if not reading.available:

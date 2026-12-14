@@ -219,6 +219,39 @@ class InkTimePhotoPainterClient:
         h.update(b"|rot180=1" if rotate_180 else b"|rot180=0")
         return h.hexdigest()
 
+    def _check_battery_safe_for_refresh(self, force: bool = False) -> Optional[Dict[str, Any]]:
+        """
+        防欠压重启循环保护：未强制刷屏且启用低电保护时，若正处于电池放电且电量/电压已达低电阈值，
+        则跳过本次 700mA 峰值刷屏以保护电池与文件系统。
+        """
+        if force or not bool(self.cfg.get("low_battery_skip_refresh", True)):
+            return None
+        ups_cfg = self.cfg.get("ups", {})
+        if not bool(ups_cfg.get("enabled", True)):
+            return None
+        try:
+            from .hardware import read_ups_status
+
+            reading = read_ups_status(
+                i2c_bus=int(ups_cfg.get("i2c_bus", 1)),
+                addr=int(ups_cfg.get("i2c_addr", 0x43)),
+                enabled=True,
+            )
+            if not reading.available or reading.is_charging or reading.power_state != "discharging":
+                return None
+            low_pct = float(ups_cfg.get("low_battery_percent", 15.0))
+            low_v = float(ups_cfg.get("low_voltage_v", 3.45))
+            if reading.percent <= low_pct or reading.bus_voltage_v <= low_v:
+                return {
+                    "percent": reading.percent,
+                    "bus_voltage_v": reading.bus_voltage_v,
+                    "low_battery_percent": low_pct,
+                    "low_voltage_v": low_v,
+                }
+        except Exception as exc:
+            logger.debug("低电刷屏保护检测跳过: %s", exc)
+        return None
+
     def refresh(
         self,
         index: Optional[int] = None,
@@ -231,6 +264,25 @@ class InkTimePhotoPainterClient:
             state = load_state(self.state_path)
             orientation = self.cfg["orientation"]
             rotate_180 = bool(self.cfg["rotate_180"])
+
+            low_info = self._check_battery_safe_for_refresh(force=force)
+            if low_info is not None:
+                now_str = dt.datetime.now().isoformat(timespec="seconds")
+                msg = (
+                    f"电池低电量保护跳过刷屏 ({low_info['percent']:.1f}% / {low_info['bus_voltage_v']:.2f}V)，"
+                    "请插电后重试"
+                )
+                logger.warning(msg)
+                state["last_checked_at"] = now_str
+                state["last_error"] = msg
+                save_state(self.state_path, state)
+                return {
+                    "refreshed": False,
+                    "skipped_low_battery": True,
+                    "orientation": orientation,
+                    "rotate_180": rotate_180,
+                    "battery": low_info,
+                }
 
             meta, _ = self._fetch_meta()
             count = int(meta.get("count", self.cfg["daily_photo_quantity"])) if meta else int(self.cfg["daily_photo_quantity"])
@@ -566,10 +618,89 @@ class InkTimePhotoPainterClient:
             save_state(self.state_path, state)
             return {"cleared": True}
 
-    def get_status(self) -> Dict[str, Any]:
+    def _wait_for_server_ready(self, max_wait_sec: int) -> bool:
+        """开机后等待 2.4GHz WiFi DHCP 就绪与服务端可达，避免过早降级本地缓存。"""
+        wait_sec = max(0, int(max_wait_sec))
+        if wait_sec <= 0:
+            return True
+        server_url = self.cfg.get("server_url", "").rstrip("/")
+        if not server_url:
+            return False
+        deadline = time.monotonic() + wait_sec
+        probe_url = f"{server_url}/healthz"
+        fallback_url = f"{self._base_73e_url()}/meta.json"
+        while True:
+            for url in (probe_url, fallback_url):
+                try:
+                    resp = requests.get(url, timeout=2.0)
+                    if resp.status_code < 500:
+                        return True
+                except Exception:
+                    pass
+            if time.monotonic() >= deadline:
+                logger.warning("等待服务端就绪超时 (%ds)，继续执行并允许离线缓存降级", wait_sec)
+                return False
+            time.sleep(2.0)
+
+    def scheduled_refresh(self, wait_network_sec: Optional[int] = None) -> Dict[str, Any]:
+        """
+        定时/开机刷屏入口：
+        1. 若电量过低且处于电池放电，直接跳过防止欠压重启循环
+        2. 可选等待 WiFi 与服务端就绪
+        3. 按 scheduled_mode（daily 今日精选 / random 全库随机）执行刷新
+        """
+        self.reload_config()
+        low_info = self._check_battery_safe_for_refresh(force=False)
+        if low_info is not None:
+            state = load_state(self.state_path)
+            now_str = dt.datetime.now().isoformat(timespec="seconds")
+            msg = (
+                f"电池低电量保护跳过定时刷屏 ({low_info['percent']:.1f}% / {low_info['bus_voltage_v']:.2f}V)"
+            )
+            logger.warning(msg)
+            state["last_checked_at"] = now_str
+            state["last_error"] = msg
+            save_state(self.state_path, state)
+            return {
+                "refreshed": False,
+                "skipped_low_battery": True,
+                "orientation": self.cfg["orientation"],
+                "rotate_180": self.cfg["rotate_180"],
+                "battery": low_info,
+            }
+
+        wait_sec = (
+            int(wait_network_sec)
+            if wait_network_sec is not None
+            else int(self.cfg.get("boot_network_wait_sec", 20))
+        )
+        server_ok = self._wait_for_server_ready(wait_sec)
+
+        mode = self.cfg.get("scheduled_mode", "daily")
+        if mode == "random" and server_ok:
+            try:
+                return self.random_photo()
+            except Exception as exc:
+                logger.warning("定时全库随机拉取失败，回退今日精选/本地缓存: %s", exc)
+        return self.refresh(index=None, force=False)
+
+    def get_server_stats(self) -> Dict[str, Any]:
+        """轻量查询服务端状态与最近一次每日渲染信息（短超时，不阻塞面板）。"""
+        self.reload_config()
+        try:
+            url = f"{self._base_73e_url()}/stats"
+            resp = requests.get(url, timeout=3.0)
+            resp.raise_for_status()
+            data = resp.json()
+            data["reachable"] = True
+            return data
+        except Exception as exc:
+            return {"reachable": False, "ok": False, "error": str(exc)}
+
+    def get_status(self, include_server_stats: bool = False) -> Dict[str, Any]:
         self.reload_config()
         state = load_state(self.state_path)
-        from .hardware import read_rtc_status, read_ups_status
+        from .hardware import read_rtc_status, read_system_health, read_ups_status
 
         ups_cfg = self.cfg.get("ups", {})
         rtc_cfg = self.cfg.get("rtc", {})
@@ -583,17 +714,23 @@ class InkTimePhotoPainterClient:
             addr=int(rtc_cfg.get("i2c_addr", 0x68)),
             enabled=bool(rtc_cfg.get("enabled", True)),
         )
-        return {
+        out: Dict[str, Any] = {
             "config_path": str(self.config_path),
             "server_url": self.cfg["server_url"],
             "orientation": self.cfg["orientation"],
             "rotate_180": self.cfg["rotate_180"],
             "selection_mode": self.cfg["selection_mode"],
+            "scheduled_mode": self.cfg.get("scheduled_mode", "daily"),
+            "low_battery_skip_refresh": bool(self.cfg.get("low_battery_skip_refresh", True)),
             "simulate": self.simulate,
             "state": state,
             "ups": ups,
             "rtc": rtc,
+            "system": read_system_health(),
         }
+        if include_server_stats:
+            out["server_stats"] = self.get_server_stats()
+        return out
 
     def start_server_analyze(
         self,
@@ -654,6 +791,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ref.add_argument("--index", type=int, default=None, help="指定今日照片索引 (0..N-1)")
     p_ref.add_argument("--force", action="store_true", help="忽略哈希去重强制刷屏")
 
+    p_sched = sub.add_parser("scheduled-refresh", help="定时/开机刷屏入口（含低电保护、网络等待与策略分流）")
+    p_sched.add_argument("--wait-network", type=int, default=None, help="等待服务端就绪秒数（默认读取配置）")
+
     sub.add_parser("next", help="切换到今日下一张候选照片并立即刷屏")
     sub.add_parser("random", help="从服务端全库随机抽一张未重复照片实时渲染并立即刷屏")
 
@@ -688,6 +828,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.command == "refresh":
         res = client.refresh(index=args.index, force=args.force)
+    elif args.command == "scheduled-refresh":
+        res = client.scheduled_refresh(wait_network_sec=args.wait_network)
     elif args.command == "next":
         res = client.next_photo()
     elif args.command == "random":
@@ -701,7 +843,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     elif args.command == "clear":
         res = client.clear_screen()
     elif args.command == "status":
-        res = client.get_status()
+        res = client.get_status(include_server_stats=True)
     else:
         parser.error(f"未知命令: {args.command}")
         return 2

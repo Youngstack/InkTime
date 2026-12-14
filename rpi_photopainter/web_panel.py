@@ -21,6 +21,7 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 from .config_store import (
     DEFAULT_CONFIG_PATH,
     VALID_ORIENTATIONS,
+    VALID_SCHEDULED_MODES,
     VALID_SELECTION_MODES,
     save_client_config,
 )
@@ -133,6 +134,14 @@ PANEL_HTML = """<!DOCTYPE html>
       border: 1px solid var(--line); color: #c7d0dd; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11.5px; line-height: 1.5; max-height: 200px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
     }
+    .alert-banner {
+      display: none; margin-bottom: 12px; padding: 10px 12px; border-radius: 10px;
+      background: rgba(246,196,83,0.14); border: 1px solid rgba(246,196,83,0.42);
+      color: #fbe3a3; font-size: 12.5px; line-height: 1.45;
+    }
+    .input-group { display: flex; gap: 8px; }
+    .input-group input { flex: 1; }
+    .input-group button { padding: 8px 12px; font-size: 12px; white-space: nowrap; }
     @media (max-width: 480px) { .btn-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
@@ -197,11 +206,17 @@ PANEL_HTML = """<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <div class="card-title">硬件与电源状态（UPS / RTC）</div>
+      <div class="card-head">
+        <div class="card-title">硬件、网络与服务端健康状态</div>
+        <span class="chip" id="serverChip">服务端检测中...</span>
+      </div>
+      <div class="alert-banner" id="healthAlert"></div>
       <div class="kv">
         <div class="k">电池电量</div><div id="upsPercent">--</div>
         <div class="k">电压 / 电流</div><div id="upsDetail">--</div>
+        <div class="k">WiFi / 系统</div><div id="sysHealth">--</div>
         <div class="k">RTC 时钟</div><div id="rtcDetail">--</div>
+        <div class="k">服务端渲染</div><div id="serverRender">--</div>
         <div class="k">最近刷新</div><div id="lastRefresh">--</div>
       </div>
       <div class="bar-track"><div class="bar-fill" id="upsBar"></div></div>
@@ -210,19 +225,32 @@ PANEL_HTML = """<!DOCTYPE html>
     <div class="card">
       <div class="card-title">连接与显示设置</div>
       <div class="form-row">
-        <label>InkTime 服务端地址（例如 http://192.168.1.100:8765）</label>
+        <label>InkTime 服务端地址（例如 http://192.168.1.109:8765）</label>
         <input id="cfgServerUrl" type="text" />
       </div>
       <div class="form-row">
-        <label>下载口令（DOWNLOAD_KEY）</label>
-        <input id="cfgKey" type="text" />
+        <label>下载口令（DOWNLOAD_KEY，默认隐藏防截图泄露）</label>
+        <div class="input-group">
+          <input id="cfgKey" type="password" autocomplete="off" />
+          <button type="button" id="btnToggleKey" onclick="toggleKeyVisibility()">显示</button>
+        </div>
       </div>
       <div class="form-row">
-        <label>选片方式</label>
+        <label>每日定时自动刷新策略（08:00 &amp; 开机）</label>
+        <select id="cfgScheduledMode">
+          <option value="daily">今日精选（历史上的今天 / 无匹配时跨相册高分混选）</option>
+          <option value="random">全库随机（每天自动从全库抽近期未看过的新照片）</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label>今日精选轮播方式</label>
         <select id="cfgSelection">
           <option value="random">随机挑选（避免连续重复）</option>
           <option value="sequential">按顺序轮播</option>
         </select>
+      </div>
+      <div class="analyze-opts" style="margin-top:4px;">
+        <label><input type="checkbox" id="chkLowBattSkip" checked /> 电池放电达低电阈值时自动跳过刷屏（防止欠压重启循环）</label>
       </div>
       <button class="primary" style="width:100%;" onclick="saveConfig()">保存配置</button>
     </div>
@@ -294,6 +322,27 @@ PANEL_HTML = """<!DOCTYPE html>
           document.getElementById('upsDetail').textContent = '--';
         }
 
+        const sys = data.system || {};
+        const sysParts = [];
+        if (sys.wifi_ssid) sysParts.push('WiFi: ' + sys.wifi_ssid);
+        if (sys.wifi_signal_dbm !== null && sys.wifi_signal_dbm !== undefined) sysParts.push(sys.wifi_signal_dbm + ' dBm');
+        if (sys.ip_address) sysParts.push(sys.ip_address);
+        if (sys.cpu_temp_c !== null && sys.cpu_temp_c !== undefined) sysParts.push(sys.cpu_temp_c + '°C');
+        if (sys.uptime_human) sysParts.push('运行 ' + sys.uptime_human);
+        document.getElementById('sysHealth').textContent = sysParts.join(' · ') || '--';
+
+        const alerts = [];
+        if (sys.under_voltage_now) alerts.push('检测到树莓派当前供电欠压！建议换用 5V/2A 独立充电头和短粗线，避免 WiFi 掉线或反复重启。');
+        else if (sys.under_voltage_occurred) alerts.push('本次开机后曾发生过供电欠压，建议检查供电线与充电头。');
+        if (st.last_error) alerts.push('最近提示：' + st.last_error);
+        const alertEl = document.getElementById('healthAlert');
+        if (alerts.length > 0) {
+          alertEl.textContent = alerts.join(' ｜ ');
+          alertEl.style.display = 'block';
+        } else {
+          alertEl.style.display = 'none';
+        }
+
         const rtc = data.rtc || {};
         if (rtc.available) {
           const extra = rtc.temperature_c !== undefined ? (' · ' + rtc.temperature_c + '°C') : '';
@@ -305,9 +354,41 @@ PANEL_HTML = """<!DOCTYPE html>
         document.getElementById('cfgServerUrl').value = data.server_url || '';
         document.getElementById('cfgKey').value = data.download_key || '';
         document.getElementById('cfgSelection').value = data.selection_mode || 'random';
+        document.getElementById('cfgScheduledMode').value = data.scheduled_mode || 'daily';
+        document.getElementById('chkLowBattSkip').checked = data.low_battery_skip_refresh !== false;
       } catch (e) {
         showToast('读取状态失败：' + e, 4000);
       }
+    }
+
+    async function loadServerStats() {
+      const chip = document.getElementById('serverChip');
+      const renderEl = document.getElementById('serverRender');
+      try {
+        const res = await fetch('/api/server-stats');
+        const d = await res.json();
+        if (!res.ok || !d.reachable) throw new Error(d.error || '离线');
+        chip.textContent = '服务端在线 · ' + (d.db_analyzed_count ?? 0) + ' 张';
+        chip.className = 'chip ok';
+        const parts = [];
+        if (d.daily_generated_at) parts.push(d.daily_generated_at);
+        if (d.daily_count) parts.push('共 ' + d.daily_count + ' 张');
+        if (d.daily_fallback_diverse) parts.push('跨相册高分混选');
+        else if (d.daily_used_md) parts.push('日期 ' + d.daily_used_md);
+        renderEl.textContent = parts.join(' · ') || '尚未生成今日产物';
+      } catch (e) {
+        chip.textContent = '服务端离线';
+        chip.className = 'chip warn';
+        renderEl.textContent = '无法连接 Unraid（离线兜底缓存可用）';
+      }
+    }
+
+    function toggleKeyVisibility() {
+      const inp = document.getElementById('cfgKey');
+      const btn = document.getElementById('btnToggleKey');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btn.textContent = show ? '隐藏' : '显示';
     }
 
     async function runAction(url, body=null) {
@@ -321,8 +402,11 @@ PANEL_HTML = """<!DOCTYPE html>
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
-        showToast('操作完成');
+        if (data.skipped_low_battery) showToast('电量过低已自动跳过刷屏保护电池', 4000);
+        else if (data.skipped_unchanged) showToast('画面未变化，跳过刷屏保护屏幕寿命', 3200);
+        else showToast('操作完成');
         await loadStatus();
+        loadServerStats();
       } catch (e) {
         showToast('操作失败：' + e.message, 4500);
       } finally {
@@ -334,7 +418,9 @@ PANEL_HTML = """<!DOCTYPE html>
       await runAction('/api/config', {
         server_url: document.getElementById('cfgServerUrl').value.trim(),
         download_key: document.getElementById('cfgKey').value.trim(),
-        selection_mode: document.getElementById('cfgSelection').value
+        selection_mode: document.getElementById('cfgSelection').value,
+        scheduled_mode: document.getElementById('cfgScheduledMode').value,
+        low_battery_skip_refresh: document.getElementById('chkLowBattSkip').checked
       });
     }
 
@@ -472,6 +558,7 @@ PANEL_HTML = """<!DOCTYPE html>
     }
 
     loadStatus();
+    loadServerStats();
     pollAnalyzeStatus();
   </script>
 </body>
@@ -608,6 +695,10 @@ def create_app(
             return jsonify({"error": res.get("stderr") or "hwclock 同步失败", **res}), 500
         return jsonify(res)
 
+    @app.get("/api/server-stats")
+    def api_server_stats():
+        return jsonify(client.get_server_stats())
+
     @app.post("/api/config")
     def api_update_config():
         body: Dict[str, Any] = request.get_json(silent=True) or {}
@@ -621,6 +712,11 @@ def create_app(
             if sel not in VALID_SELECTION_MODES:
                 return jsonify({"error": f"selection_mode 必须为 {VALID_SELECTION_MODES}"}), 400
             cfg["selection_mode"] = sel
+        if "scheduled_mode" in body:
+            sched = str(body["scheduled_mode"]).strip().lower()
+            if sched not in VALID_SCHEDULED_MODES:
+                return jsonify({"error": f"scheduled_mode 必须为 {VALID_SCHEDULED_MODES}"}), 400
+            cfg["scheduled_mode"] = sched
         if "orientation" in body:
             orient = str(body["orientation"]).strip().lower()
             if orient not in VALID_ORIENTATIONS:
@@ -630,10 +726,27 @@ def create_app(
             cfg["rotate_180"] = bool(body["rotate_180"])
         if "skip_unchanged" in body:
             cfg["skip_unchanged"] = bool(body["skip_unchanged"])
+        if "low_battery_skip_refresh" in body:
+            cfg["low_battery_skip_refresh"] = bool(body["low_battery_skip_refresh"])
 
         save_client_config(cfg, client.config_path)
         client.reload_config()
-        return jsonify({"saved": True, "config": {k: cfg[k] for k in ("server_url", "orientation", "rotate_180", "selection_mode")}})
+        return jsonify(
+            {
+                "saved": True,
+                "config": {
+                    k: cfg[k]
+                    for k in (
+                        "server_url",
+                        "orientation",
+                        "rotate_180",
+                        "selection_mode",
+                        "scheduled_mode",
+                        "low_battery_skip_refresh",
+                    )
+                },
+            }
+        )
 
     return app
 

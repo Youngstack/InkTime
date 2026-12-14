@@ -168,6 +168,55 @@ class TestRender73E(unittest.TestCase):
             self.assertTrue((out_dir / "73e" / orient / "preview.png").exists())
             self.assertEqual((out_dir / "73e" / orient / "photo_0.bin").stat().st_size, 192000)
 
+        # 预置多余旧索引 photo_3.bin 后再次按 count=1 渲染，应自动清理残留
+        stale_bin = out_dir / "73e" / "landscape" / "photo_3.bin"
+        stale_bin.write_bytes(b"stale")
+        r73.render_daily_batch(
+            today=dt.date(2026, 12, 12),
+            orientations=("landscape",),
+            count=1,
+            palette_mode="calibrated",
+            db_path=db_path,
+            output_root=out_dir,
+            rng=random.Random(42),
+        )
+        self.assertFalse(stale_bin.exists())
+
+    def test_diverse_fallback_avoids_single_album_lock(self) -> None:
+        # 模拟用户只有 3 月、7 月、10 月相册，但在 12 月 13 日（超出 14 天窗口）
+        items = [
+            {"path": "/p/mar1.jpg", "date": "2025-03-22", "md": "03-22", "memory": 85.0},
+            {"path": "/p/mar2.jpg", "date": "2025-03-22", "md": "03-22", "memory": 82.0},
+            {"path": "/p/jul1.jpg", "date": "2025-07-20", "md": "07-20", "memory": 88.0},
+            {"path": "/p/oct1.jpg", "date": "2024-10-26", "md": "10-26", "memory": 90.0},
+            {"path": "/p/oct2.jpg", "date": "2024-10-26", "md": "10-26", "memory": 86.0},
+        ]
+        chosen, info = r73.choose_photos_for_today(
+            items,
+            today=dt.date(2026, 12, 13),
+            count=3,
+            memory_threshold=70.0,
+            rng=random.Random(99),
+            fallback_mode="diverse",
+            on_this_day_window_days=14,
+        )
+        self.assertTrue(info["fallback_diverse"])
+        # 3 张应分别覆盖 3 个不同拍摄日期，而不是全部死磕 10-26
+        self.assertEqual(len({p["md"] for p in chosen}), 3)
+
+        # 原版 nearest_date 模式应仍然命中 10-26
+        chosen_legacy, info_legacy = r73.choose_photos_for_today(
+            items,
+            today=dt.date(2026, 12, 13),
+            count=2,
+            memory_threshold=70.0,
+            rng=random.Random(99),
+            fallback_mode="nearest_date",
+        )
+        self.assertFalse(info_legacy["fallback_diverse"])
+        self.assertEqual(info_legacy["used_md"], "10-26")
+        self.assertTrue(all(p["md"] == "10-26" for p in chosen_legacy))
+
 
 if __name__ == "__main__":
     unittest.main()

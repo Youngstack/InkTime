@@ -19,7 +19,7 @@ echo "运行用户: $RUN_USER"
 echo ""
 
 # 1) 检查 SPI / I2C / RTC 内核接口
-echo "[1/6] 检查硬件接口状态（SPI / I2C / RTC）..."
+echo "[1/7] 检查硬件接口状态（SPI / I2C / RTC）..."
 BOOT_CFG="/boot/firmware/config.txt"
 [[ -f "$BOOT_CFG" ]] || BOOT_CFG="/boot/config.txt"
 
@@ -42,21 +42,21 @@ else
 fi
 
 # 2) 安装系统预编译依赖（避免 Zero 2 W 本地编译 Pillow/lgpio 耗尽内存）
-echo "[2/6] 安装系统依赖包..."
+echo "[2/7] 安装系统依赖包..."
 sudo apt-get update -qq
 sudo apt-get install -y \
   python3-venv python3-pip python3-pil python3-requests python3-flask \
-  python3-spidev python3-gpiozero python3-lgpio python3-smbus i2c-tools util-linux-extra
+  python3-spidev python3-gpiozero python3-lgpio python3-smbus i2c-tools util-linux-extra iw wireless-tools
 
 # 3) 创建共享系统预编译包的轻量虚拟环境
-echo "[3/6] 初始化 Python 虚拟环境 ($VENV_DIR)..."
+echo "[3/7] 初始化 Python 虚拟环境 ($VENV_DIR)..."
 if [[ ! -d "$VENV_DIR" ]]; then
   python3 -m venv --system-site-packages "$VENV_DIR"
 fi
 "$VENV_DIR/bin/pip" install --quiet --no-build-isolation smbus2 2>/dev/null || true
 
 # 4) 初始化设备端配置文件
-echo "[4/6] 检查客户端配置文件..."
+echo "[4/7] 检查客户端配置文件..."
 CFG_FILE="$RPI_DIR/client_config.json"
 if [[ ! -f "$CFG_FILE" ]]; then
   cp "$RPI_DIR/client_config.example.json" "$CFG_FILE"
@@ -66,16 +66,44 @@ else
   echo "  [OK] 保留现有配置文件: $CFG_FILE"
 fi
 
-# 5) 赋予用户 SPI / I2C / GPIO 组权限
-echo "[5/6] 检查用户组权限..."
+# 5) 赋予用户 SPI / I2C / GPIO 组权限 + 最小权限免密关机/校时 sudoers
+echo "[5/7] 检查用户组权限与 UPS/RTC 最小免密权限..."
 for grp in spi i2c gpio; do
   if getent group "$grp" >/dev/null 2>&1; then
     sudo usermod -aG "$grp" "$RUN_USER" || true
   fi
 done
 
-# 6) 渲染并安装 systemd 单元（定时刷屏 + UPS 保护守护 + 本地 Web 控制台）
-echo "[6/6] 安装 systemd 服务与定时器..."
+SUDOERS_FILE="/etc/sudoers.d/inktime-photopainter"
+SUDOERS_TMP="$(mktemp)"
+cat <<EOF > "$SUDOERS_TMP"
+# InkTime PhotoPainter 最小免密权限（仅限低电安全关机与 DS3231 RTC 校时）
+$RUN_USER ALL=(root) NOPASSWD: /sbin/shutdown -h now, /usr/sbin/shutdown -h now, /sbin/hwclock -w, /usr/sbin/hwclock -w, /sbin/hwclock -s, /usr/sbin/hwclock -s
+EOF
+if sudo visudo -cf "$SUDOERS_TMP" >/dev/null 2>&1; then
+  sudo install -m 0440 "$SUDOERS_TMP" "$SUDOERS_FILE"
+  echo "  [OK] 已配置免密安全关机与 RTC 校时权限 ($SUDOERS_FILE)"
+else
+  echo "  [WARN] sudoers 校验未通过，跳过写入 $SUDOERS_FILE"
+fi
+rm -f "$SUDOERS_TMP"
+
+# 6) 禁用 Pi Zero 2 W 板载 WiFi 省电休眠（防止通宵静默掉线）
+echo "[6/7] 禁用 WiFi 省电休眠模式..."
+if [[ -d /etc/NetworkManager/conf.d ]]; then
+  cat <<'EOF' | sudo tee /etc/NetworkManager/conf.d/99-inktime-wifi-powersave-off.conf >/dev/null
+[connection]
+wifi.powersave = 2
+EOF
+  echo "  [OK] 已写入 NetworkManager WiFi 禁用省电配置"
+fi
+if command -v iw >/dev/null 2>&1 && ip link show wlan0 >/dev/null 2>&1; then
+  sudo iw dev wlan0 set power_save off 2>/dev/null || true
+  echo "  [OK] 已立即关闭 wlan0 power_save"
+fi
+
+# 7) 渲染并安装 systemd 单元（定时刷屏 + UPS 保护守护 + 本地 Web 控制台）
+echo "[7/7] 安装 systemd 服务与定时器..."
 install_unit() {
   local src="$1"
   local name="$(basename "$src")"

@@ -167,8 +167,8 @@ def read_rtc_status(
 
 
 def sync_system_to_rtc() -> Dict[str, Any]:
-    """联网校时后，将系统时间写入 DS3231 硬件时钟（sudo hwclock -w）。"""
-    proc = subprocess.run(["sudo", "hwclock", "-w"], capture_output=True, text=True, timeout=10, check=False)
+    """联网校时后，将系统时间写入 DS3231 硬件时钟（sudo -n hwclock -w）。"""
+    proc = subprocess.run(["sudo", "-n", "hwclock", "-w"], capture_output=True, text=True, timeout=10, check=False)
     return {
         "ok": proc.returncode == 0,
         "stdout": proc.stdout.strip(),
@@ -177,8 +177,8 @@ def sync_system_to_rtc() -> Dict[str, Any]:
 
 
 def sync_rtc_to_system() -> Dict[str, Any]:
-    """离线启动时，从 DS3231 硬件时钟恢复系统时间（sudo hwclock -s）。"""
-    proc = subprocess.run(["sudo", "hwclock", "-s"], capture_output=True, text=True, timeout=10, check=False)
+    """离线启动时，从 DS3231 硬件时钟恢复系统时间（sudo -n hwclock -s）。"""
+    proc = subprocess.run(["sudo", "-n", "hwclock", "-s"], capture_output=True, text=True, timeout=10, check=False)
     return {
         "ok": proc.returncode == 0,
         "stdout": proc.stdout.strip(),

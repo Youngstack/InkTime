@@ -89,3 +89,9 @@ E6_SHARPNESS = 1.10
 # 照片裁剪模式："cover"（铺满居中裁剪，无黑边）或 "contain"（完整留白展示）
 E6_CROP_MODE = "cover"
 
+# 当“历史上的今天”在窗口期（默认 14 天）内无高分照片时的回退策略：
+#   "diverse"      -> 自动跨不同拍摄日期/相册混选高分照片（推荐，避免连续数月停在同一个相册）
+#   "nearest_date" -> 向前回溯最近一个有照片的日期（原版行为）
+E6_DAILY_FALLBACK_MODE = "diverse"
+E6_ON_THIS_DAY_WINDOW_DAYS = 14
+

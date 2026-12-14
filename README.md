@@ -4,7 +4,7 @@
 ![Display](https://img.shields.io/badge/Display-7.3%22%20E%20Ink%20Spectra%206%20(6--Color)-2f855a)
 ![Server](https://img.shields.io/badge/Server-Unraid%20NAS%20Docker-c05621)
 ![AI](https://img.shields.io/badge/VLM-Gemini%203.5%20Flash%20Lite-6b46c1)
-![Tests](https://img.shields.io/badge/Tests-21%2F21%20Passing-38a169)
+![Tests](https://img.shields.io/badge/Tests-25%2F25%20Passing-38a169)
 
 本项目基于开源项目 [dai-hongtao/InkTime](https://github.com/dai-hongtao/InkTime) 深度重构与全栈移植，将其从原版 **ESP32-S3 + 4 色墨水屏** 全面升级为 **Waveshare RPi Zero PhotoPainter（Raspberry Pi Zero 2 W + 7.3 寸 E Ink Spectra 6 六色墨水屏 + 板载 INA219 UPS + 板载 DS3231 RTC）**，并搭配 **Unraid NAS Docker 服务端 + Gemini 视觉大模型** 实现全自动每日 AI 选片、写诗、6 色渲染、手机一键切横竖屏、全库随机抽片与 Web 端实时进度分析入库。
 
@@ -139,7 +139,10 @@ chmod +x rpi_photopainter/deploy/install_rpi.sh
 | **PR #3** | Unraid Docker 套件与 Gemini 兼容：新增 `docker/` 容器化方案，修复 `analyze_photos.py` 兼容 Gemini Markdown 代码块 JSON | 已合入 & 真机验证 |
 | **PR #4** | Unraid 实测手册沉淀：补齐 `gemini-3.5-flash-lite`、原生 `docker run` + 代理、自定义字体与 `dynamix/*.cron` 持久化定时任务 | 已合入 |
 | **PR #5** | 项目视觉与总结沉淀：补充 5 张 3:4 架构/亮点/避坑配图与小红书发布素材 | 已合入 |
-| **PR #6** | 全库随机抽片升级：服务端新增按需全库随机 6 色渲染接口、客户端 50 张去重队列与横竖屏无缝保持、Web 面板「全库随机换一张」主按钮（**18/18 测试通过**） | 已合入 & 测试通过 |
+| **PR #6** | 全库随机抽片升级：服务端新增按需全库随机 6 色渲染接口、客户端 50 张去重队列与横竖屏无缝保持、Web 面板「全库随机换一张」主按钮 | 已合入 & 真机验证 |
+| **PR #7** | 仓库结构重构与新首页 README：原上游 ESP32/旧屏脚本归档至 `legacy/`，项目总结与 5 张配图升级为根目录首页 | 已合入 |
+| **PR #8** | Web 端手动照片分析与实时进度：新增后台分析管理器、进度条/ETA/AI 文案实时展示，以及 Unraid 离线渲染解耦 Cron | 已合入 & 真机验证 |
+| **PR #9** | 全栈稳定性深度优化：跨相册高分混选、Waitress 生产 WSGI + Docker HEALTHCHECK、UPS 低电免密关机与防欠压重启保护、WiFi 禁用省电、Web 硬件/网络/欠压诊断与口令遮罩（**25/25 测试通过**） | 已合入 & 测试通过 |
 
 ---
 

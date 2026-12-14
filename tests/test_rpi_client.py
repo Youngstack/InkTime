@@ -160,6 +160,30 @@ class TestRpiClientE2E(unittest.TestCase):
         self.assertEqual(r6["source"], "cache")
         self.assertEqual(r6["orientation"], "portrait")
 
+    def test_low_battery_guard_skips_non_forced_refresh(self) -> None:
+        from unittest.mock import patch
+        from rpi_photopainter.hardware.ups_ina219 import UPSReading
+
+        low_reading = UPSReading(
+            available=True,
+            bus_voltage_v=3.38,
+            shunt_voltage_mv=-25.0,
+            current_ma=-240.0,
+            power_w=0.81,
+            percent=11.0,
+            is_charging=False,
+            power_state="discharging",
+        )
+        client = InkTimePhotoPainterClient(self.cfg_path)
+        with patch("rpi_photopainter.hardware.read_ups_status", return_value=low_reading):
+            r_skip = client.refresh(index=0, force=False)
+            self.assertFalse(r_skip["refreshed"])
+            self.assertTrue(r_skip["skipped_low_battery"])
+
+            # force=True 应允许人工强制刷新
+            r_force = client.refresh(index=0, force=True)
+            self.assertTrue(r_force["refreshed"])
+
 
 if __name__ == "__main__":
     unittest.main()

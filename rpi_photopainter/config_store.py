@@ -16,6 +16,7 @@ DEFAULT_CONFIG_PATH = PACKAGE_DIR / "client_config.json"
 
 VALID_ORIENTATIONS = ("landscape", "portrait")
 VALID_SELECTION_MODES = ("random", "sequential")
+VALID_SCHEDULED_MODES = ("daily", "random")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "server_url": "http://127.0.0.1:8765",
@@ -23,10 +24,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "orientation": "landscape",
     "rotate_180": False,
     "selection_mode": "random",
+    "scheduled_mode": "daily",
     "daily_photo_quantity": 5,
     "http_timeout_sec": 20.0,
     "http_retries": 3,
+    "boot_network_wait_sec": 20,
     "skip_unchanged": True,
+    "low_battery_skip_refresh": True,
     "cache_dir": "./cache",
     "state_path": "./state.json",
     "lock_path": "/tmp/inktime_epd.lock",
@@ -37,8 +41,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "enabled": True,
         "i2c_bus": 1,
         "i2c_addr": 0x43,
-        "low_battery_percent": 10.0,
-        "low_voltage_v": 3.30,
+        "low_battery_percent": 15.0,
+        "low_voltage_v": 3.45,
         "consecutive_checks": 3,
         "poll_interval_sec": 60,
         "auto_shutdown": True,
@@ -90,10 +94,14 @@ def load_client_config(config_path: Path = DEFAULT_CONFIG_PATH) -> Dict[str, Any
     cfg["rotate_180"] = bool(cfg.get("rotate_180", False))
     sel = str(cfg.get("selection_mode", "random")).strip().lower()
     cfg["selection_mode"] = sel if sel in VALID_SELECTION_MODES else "random"
+    sched = str(cfg.get("scheduled_mode", "daily")).strip().lower()
+    cfg["scheduled_mode"] = sched if sched in VALID_SCHEDULED_MODES else "daily"
     cfg["daily_photo_quantity"] = max(1, int(cfg.get("daily_photo_quantity", 5)))
     cfg["http_timeout_sec"] = max(1.0, float(cfg.get("http_timeout_sec", 20.0)))
     cfg["http_retries"] = max(1, int(cfg.get("http_retries", 3)))
+    cfg["boot_network_wait_sec"] = max(0, int(cfg.get("boot_network_wait_sec", 20)))
     cfg["skip_unchanged"] = bool(cfg.get("skip_unchanged", True))
+    cfg["low_battery_skip_refresh"] = bool(cfg.get("low_battery_skip_refresh", True))
     cfg["simulate"] = bool(cfg.get("simulate", False))
     return cfg
 

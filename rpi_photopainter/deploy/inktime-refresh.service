@@ -7,6 +7,6 @@ Wants=network-online.target
 Type=oneshot
 User=__USER__
 WorkingDirectory=__INSTALL_DIR__
-ExecStart=__PYTHON_BIN__ -m rpi_photopainter.inktime_client refresh
+ExecStart=__PYTHON_BIN__ -m rpi_photopainter.inktime_client scheduled-refresh
 StandardOutput=journal
 StandardError=journal
