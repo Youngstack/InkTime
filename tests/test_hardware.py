@@ -131,5 +131,37 @@ TestHardwareModules.test_sysfs_rtc_without_root = _test_sysfs_rtc
 TestHardwareModules.test_ina219_external_full_state = _test_external_full
 
 
+def _test_sys_health_parsers(self: TestHardwareModules) -> None:
+    from rpi_photopainter.hardware.sys_health import (
+        _read_cpu_temp_c,
+        _read_uptime,
+        _read_wifi_signal_dbm,
+        read_system_health,
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "temp").write_text("47321\n", encoding="utf-8")
+        (d / "uptime").write_text("90065.42 12345.00\n", encoding="utf-8")
+        (d / "wireless").write_text(
+            "Inter-| sta-|   Quality        |   Discarded packets\n"
+            " face | tus | link level noise |  nwid  crypt   frag\n"
+            " wlan0: 0000   58.  -52.  -256        0      0      0\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(_read_cpu_temp_c(d / "temp"), 47.3)
+        sec, human = _read_uptime(d / "uptime")
+        self.assertGreater(sec, 90000)
+        self.assertEqual(human, "1天 1小时 1分")
+        self.assertEqual(_read_wifi_signal_dbm(d / "wireless"), -52)
+
+    snap = read_system_health()
+    self.assertIn("hostname", snap)
+    self.assertIn("under_voltage_now", snap)
+
+
+TestHardwareModules.test_sys_health_parsers = _test_sys_health_parsers
+
+
 if __name__ == "__main__":
     unittest.main()

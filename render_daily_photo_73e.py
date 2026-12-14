@@ -127,6 +127,12 @@ def get_runtime_config() -> Dict[str, Any]:
     if crop_mode not in ("cover", "contain"):
         crop_mode = "cover"
 
+    fallback_mode = str(getattr(cfg, "E6_DAILY_FALLBACK_MODE", "diverse") or "diverse").strip().lower()
+    if fallback_mode not in ("diverse", "nearest_date"):
+        fallback_mode = "diverse"
+
+    on_this_day_window = max(0, int(getattr(cfg, "E6_ON_THIS_DAY_WINDOW_DAYS", 14) or 14))
+
     return {
         "db_path": db_path,
         "bin_output_dir": bin_output_dir,
@@ -140,6 +146,8 @@ def get_runtime_config() -> Dict[str, Any]:
         "contrast": float(getattr(cfg, "E6_CONTRAST", 1.05) or 1.05),
         "sharpness": float(getattr(cfg, "E6_SHARPNESS", 1.10) or 1.10),
         "crop_mode": crop_mode,
+        "daily_fallback_mode": fallback_mode,
+        "on_this_day_window_days": on_this_day_window,
     }
 
 
@@ -270,17 +278,62 @@ def day_of_year_to_md(day: int) -> str:
     return f"{base.month:02d}-{base.day:02d}"
 
 
+def _sample_diverse_across_dates(
+    items: List[Dict[str, Any]],
+    count: int,
+    memory_threshold: float,
+    rand: random.Random,
+) -> List[Dict[str, Any]]:
+    """跨拍摄日期均匀混选高分照片，避免相册日期稀疏时连续数月停留在同一天。"""
+    high = [p for p in items if p.get("memory", -1.0) > memory_threshold]
+    pool = high if len(high) >= min(count, len(items)) else list(items)
+
+    by_date: Dict[str, List[Dict[str, Any]]] = {}
+    for p in pool:
+        key = p.get("date") or p.get("md") or "unknown"
+        by_date.setdefault(key, []).append(p)
+    for arr in by_date.values():
+        rand.shuffle(arr)
+
+    date_keys = list(by_date.keys())
+    rand.shuffle(date_keys)
+
+    chosen: List[Dict[str, Any]] = []
+    # 轮询不同日期，每个日期先抽 1 张，保证同一批尽量来自不同相册/回忆
+    while len(chosen) < count and date_keys:
+        next_keys: List[str] = []
+        for k in date_keys:
+            if len(chosen) >= count:
+                break
+            arr = by_date[k]
+            if arr:
+                chosen.append(arr.pop())
+            if arr:
+                next_keys.append(k)
+        date_keys = next_keys
+
+    # 若高分池不足 count，用其余照片补齐
+    if len(chosen) < count:
+        chosen_paths = {p["path"] for p in chosen}
+        rest = [p for p in items if p["path"] not in chosen_paths]
+        rand.shuffle(rest)
+        chosen.extend(rest[: count - len(chosen)])
+    return chosen
+
+
 def choose_photos_for_today(
     items: List[Dict[str, Any]],
     today: dt.date,
     count: int = 5,
     memory_threshold: float = 70.0,
     rng: Optional[random.Random] = None,
+    fallback_mode: str = "diverse",
+    on_this_day_window_days: int = 14,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     if not items:
         raise RuntimeError("没有任何可用照片")
 
-    rand = rng or random
+    rand = rng if rng is not None else random.Random(today.toordinal())
     by_md: Dict[str, List[Dict[str, Any]]] = {}
     for it in items:
         by_md.setdefault(it["md"], []).append(it)
@@ -292,7 +345,9 @@ def choose_photos_for_today(
     if target_doy is None:
         raise RuntimeError(f"无法解析今天的月日: {target_md}")
 
-    for offset in range(0, 365):
+    max_offset = min(365, max(0, int(on_this_day_window_days)) + 1) if fallback_mode == "diverse" else 365
+
+    for offset in range(0, max_offset):
         doy = target_doy - offset
         if doy <= 0:
             doy += 365
@@ -323,6 +378,21 @@ def choose_photos_for_today(
             "total_count_md": len(arr),
             "threshold": memory_threshold,
             "fallback_global_max": False,
+            "fallback_diverse": False,
+        }
+        return chosen_list, info
+
+    if fallback_mode == "diverse":
+        chosen_list = _sample_diverse_across_dates(items, count=count, memory_threshold=memory_threshold, rand=rand)
+        info = {
+            "target_md": target_md,
+            "used_md": "diverse",
+            "day_offset": None,
+            "candidate_count": len(chosen_list),
+            "total_count_md": len(items),
+            "threshold": memory_threshold,
+            "fallback_global_max": False,
+            "fallback_diverse": True,
         }
         return chosen_list, info
 
@@ -336,6 +406,7 @@ def choose_photos_for_today(
         "total_count_md": len(items),
         "threshold": memory_threshold,
         "fallback_global_max": True,
+        "fallback_diverse": False,
     }
     return chosen_list, info
 
@@ -687,6 +758,8 @@ def render_daily_batch(
         count=target_count,
         memory_threshold=rc["memory_threshold"],
         rng=rng,
+        fallback_mode=rc["daily_fallback_mode"],
+        on_this_day_window_days=rc["on_this_day_window_days"],
     )
     if not photos:
         raise SystemExit("选片结果为空。")
@@ -728,8 +801,10 @@ def render_daily_batch(
 
             bin_path = orient_dir / f"photo_{idx}.bin"
             png_path = orient_dir / f"photo_{idx}.png"
-            bin_path.write_bytes(bin_data)
-            preview_rgb.save(png_path, format="PNG")
+            _atomic_write_bytes(bin_path, bin_data)
+            tmp_png = png_path.with_suffix(".png.tmp")
+            preview_rgb.save(tmp_png, format="PNG")
+            os.replace(tmp_png, png_path)
 
             sha = hashlib.sha256(bin_data).hexdigest()
             meta_photos[idx]["files"][orient] = {
@@ -740,12 +815,22 @@ def render_daily_batch(
             }
             print(f"[OK-73e][{orient}] photo_{idx}: {chosen['date']} | sha256={sha[:12]} | {len(bin_data)}B")
 
+        # 清理超出本次数量上限的旧索引文件，避免残留旧图误读
+        for stale in orient_dir.glob("photo_*.*"):
+            stem = stale.stem
+            if stem.startswith("photo_"):
+                try:
+                    if int(stem[6:]) >= len(photos):
+                        stale.unlink(missing_ok=True)
+                except ValueError:
+                    pass
+
         first_bin = orient_dir / "photo_0.bin"
         first_png = orient_dir / "photo_0.png"
         if first_bin.exists():
-            shutil.copyfile(first_bin, orient_dir / "latest.bin")
+            _atomic_write_bytes(orient_dir / "latest.bin", first_bin.read_bytes())
         if first_png.exists():
-            shutil.copyfile(first_png, orient_dir / "preview.png")
+            _atomic_write_bytes(orient_dir / "preview.png", first_png.read_bytes())
 
     meta: Dict[str, Any] = {
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
@@ -758,7 +843,7 @@ def render_daily_batch(
         "photos": meta_photos,
     }
     meta_path = target_out_base / "meta.json"
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_bytes(meta_path, json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
     print(f"[OK-73e] 已写入元数据: {meta_path}")
     return meta
 

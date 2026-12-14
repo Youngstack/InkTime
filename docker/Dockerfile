@@ -27,5 +27,8 @@ EXPOSE 8765
 
 VOLUME ["/data", "/photos"]
 
+HEALTHCHECK --interval=60s --timeout=5s --start-period=15s --retries=3 \
+  CMD python3 -c "import urllib.request; o=urllib.request.build_opener(urllib.request.ProxyHandler({})); r=o.open('http://127.0.0.1:8765/healthz', timeout=3); assert r.status==200"
+
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
 CMD ["python3", "/app/server.py"]

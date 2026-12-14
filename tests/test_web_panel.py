@@ -269,21 +269,34 @@ class TestWebPanel(unittest.TestCase):
         self.assertEqual(r_a2.status_code, 200)
         self.assertEqual(r_a2.get_json()["status"], "canceled")
 
-        # 10) 在线保存配置
-        r_cfg = self.client.post("/api/config", json={"selection_mode": "random"})
+        # 10) 在线保存配置（含 scheduled_mode 与低电跳过保护）
+        r_cfg = self.client.post(
+            "/api/config",
+            json={"selection_mode": "random", "scheduled_mode": "random", "low_battery_skip_refresh": False},
+        )
         self.assertEqual(r_cfg.status_code, 200)
-        self.assertEqual(load_client_config(self.cfg_path)["selection_mode"], "random")
+        saved_cfg = load_client_config(self.cfg_path)
+        self.assertEqual(saved_cfg["selection_mode"], "random")
+        self.assertEqual(saved_cfg["scheduled_mode"], "random")
+        self.assertFalse(saved_cfg["low_battery_skip_refresh"])
 
-        # 11) 状态接口包含 UPS/RTC 与最新随机状态
+        # 11) 服务端健康查询与面板状态接口包含 system / UPS / RTC 与最新随机状态
+        r_srv = self.client.get("/api/server-stats")
+        self.assertEqual(r_srv.status_code, 200)
+        self.assertIn("reachable", r_srv.get_json())
+
         r_st = self.client.get("/api/status")
         self.assertEqual(r_st.status_code, 200)
         st = r_st.get_json()
         self.assertEqual(st["orientation"], "landscape")
         self.assertFalse(st["rotate_180"])
+        self.assertEqual(st["scheduled_mode"], "random")
         self.assertEqual(st["state"]["last_mode"], "random")
         self.assertEqual(st["state"]["last_photo_id"], last_rand_id)
         self.assertIn("ups", st)
         self.assertIn("rtc", st)
+        self.assertIn("system", st)
+        self.assertIn('id="cfgKey" type="password"', html_txt)
 
 
 if __name__ == "__main__":

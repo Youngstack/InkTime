@@ -241,6 +241,20 @@ class TestServer73E(unittest.TestCase):
         self.assertEqual(data["status"], "idle")
         self.assertEqual(data["db_analyzed_count"], 1)
 
+    def test_healthz_and_stats_routes(self) -> None:
+        r_hz = self.client.get("/healthz")
+        self.assertEqual(r_hz.status_code, 200)
+        self.assertTrue(r_hz.get_json()["ok"])
+
+        self.assertEqual(self.client.get("/static/inktime/wrongkey/73e/stats").status_code, 404)
+        r_stats = self.client.get("/static/inktime/testsecretkey/73e/stats")
+        self.assertEqual(r_stats.status_code, 200)
+        st = r_stats.get_json()
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["db_analyzed_count"], 1)
+        self.assertEqual(st["daily_count"], 1)
+        self.assertEqual(st["daily_target_date"], "2026-12-12")
+
 
 if __name__ == "__main__":
     unittest.main()

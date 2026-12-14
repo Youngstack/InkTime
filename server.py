@@ -2101,7 +2101,7 @@ def rpi_73e_photo_bin(key: str, orientation: str, idx: int):
         abort(404)
     if orientation not in rdp73e.VALID_ORIENTATIONS:
         abort(404)
-    if idx < 0 or idx >= DAILY_PHOTO_QUANTITY:
+    if idx < 0 or idx >= 1000:
         abort(404)
     p = BIN_OUTPUT_DIR / "73e" / orientation / f"photo_{idx}.bin"
     return _send_static_file(p)
@@ -2113,7 +2113,7 @@ def rpi_73e_photo_png(key: str, orientation: str, idx: int):
         abort(404)
     if orientation not in rdp73e.VALID_ORIENTATIONS:
         abort(404)
-    if idx < 0 or idx >= DAILY_PHOTO_QUANTITY:
+    if idx < 0 or idx >= 1000:
         abort(404)
     p = BIN_OUTPUT_DIR / "73e" / orientation / f"photo_{idx}.png"
     return _send_static_file(p)
@@ -2254,6 +2254,52 @@ def webui_analyze_cancel():
     return jsonify(ANALYZE_MANAGER.cancel())
 
 
+def _build_server_stats() -> dict:
+    import datetime as _dt
+    import os as _os
+
+    analyze_snap = ANALYZE_MANAGER.get_status()
+    meta_path = BIN_OUTPUT_DIR / "73e" / "meta.json"
+    daily_meta: dict = {}
+    if meta_path.exists():
+        try:
+            daily_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            daily_meta = {}
+    sel_info = daily_meta.get("selection_info") or {}
+    return {
+        "ok": True,
+        "server_time": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "db_exists": DB_PATH.exists(),
+        "db_analyzed_count": int(analyze_snap.get("db_analyzed_count", 0)),
+        "daily_target_date": daily_meta.get("target_date", ""),
+        "daily_generated_at": daily_meta.get("generated_at", ""),
+        "daily_count": int(daily_meta.get("count", 0) or 0),
+        "daily_used_md": sel_info.get("used_md", ""),
+        "daily_fallback_diverse": bool(sel_info.get("fallback_diverse", False)),
+        "analyze_status": analyze_snap.get("status", "idle"),
+        "proxy_configured": bool(_os.environ.get("HTTPS_PROXY") or _os.environ.get("HTTP_PROXY")),
+    }
+
+
+@app.get("/healthz")
+def healthz():
+    return jsonify({"ok": True, "db_exists": DB_PATH.exists()})
+
+
+@app.get("/static/inktime/<key>/73e/stats")
+def rpi_73e_stats(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return jsonify(_build_server_stats())
+
+
+@app.get("/api/stats")
+def webui_stats():
+    _require_webui_enabled()
+    return jsonify(_build_server_stats())
+
+
 @app.get("/files/")
 @app.get("/files/<path:subpath>")
 def browse(subpath: str = ""):
@@ -2310,7 +2356,11 @@ if __name__ == "__main__":
     print(f"[InkTime] DB: {DB_PATH}")
     print(f"[InkTime] IMAGE_DIR: {IMAGE_DIR}")
     print(f"[InkTime] OUT: {BIN_OUTPUT_DIR}")
-    print(f"[InkTime] key: {DOWNLOAD_KEY}")
     print(f"[InkTime] listen: {FLASK_HOST}:{FLASK_PORT}")
     print(f"[InkTime] open: http://127.0.0.1:{FLASK_PORT}/  (本机)")
-    app.run(host=FLASK_HOST, port=FLASK_PORT, debug=False)
+    try:
+        from waitress import serve as waitress_serve  # type: ignore
+        print("[InkTime] WSGI: waitress (threads=8)")
+        waitress_serve(app, host=FLASK_HOST, port=FLASK_PORT, threads=8)
+    except ImportError:
+        app.run(host=FLASK_HOST, port=FLASK_PORT, debug=False, threaded=True)

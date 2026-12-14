@@ -2,7 +2,7 @@
 Description=InkTime PhotoPainter Daily Refresh Timer (08:00 & Boot)
 
 [Timer]
-OnBootSec=45s
+OnBootSec=60s
 OnCalendar=*-*-* 08:00:00
 RandomizedDelaySec=60s
 Persistent=true
