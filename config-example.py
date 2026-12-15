@@ -95,3 +95,33 @@ E6_CROP_MODE = "cover"
 E6_DAILY_FALLBACK_MODE = "diverse"
 E6_ON_THIS_DAY_WINDOW_DAYS = 14
 
+# =========================================================
+# Spectra 6 E6 中文字体渲染优化 V2（默认保持 legacy 基线兼容）
+# =========================================================
+# 文字渲染模式（可一键切换对比，随时切回 "legacy" 回退）：
+#   "legacy"        -> 原有 Pillow 灰度渲染 + 阈值二值化（默认基线）
+#   "pillow_mono"   -> Pillow 原生 1-bit 单色栅格化
+#   "freetype_mono" -> FreeType FT_LOAD_TARGET_MONO 单色 Hinting 栅格化 + 逐字回退
+#   "supersample"   -> 2x/4x/8x 超采样 + BOX 面积平均 + 覆盖率二值化
+#   "bitmap"        -> 原生点阵字体渲染（仅原生字号及整数倍，如 16px / 32px）
+E6_TEXT_RENDER_MODE = "legacy"
+
+# 二值化阈值（仅对 legacy / supersample 生效；legacy 默认 165，supersample 推荐从 128 起测试）
+E6_TEXT_THRESHOLD = 165
+
+# supersample 超采样倍率：2 | 4 | 8
+E6_TEXT_SUPERSAMPLE_SCALE = 4
+
+# 额外字体搜索目录（可放 LXGW WenKai / Noto Sans SC / ChillBitmap 等开源字体）
+E6_FONT_DIRS = []
+
+# 可选：按语义角色精细覆盖字体、字号、行距、字距、渲染模式与 E6 前景色索引（0黑 1白 2黄 3红 4蓝 5绿）
+# E6_TYPOGRAPHY = {
+#     "caption_single": {"font": "lxgw_wenkai_screen", "size": 24, "mode": "freetype_mono", "letter_spacing": 0, "color_index": 0},
+#     "caption_multi":  {"font": "lxgw_wenkai_screen", "size": 20, "line_height": 24, "mode": "freetype_mono"},
+#     "meta_date":      {"font": "noto_sans_sc_regular", "size": 18, "size_compact": 16, "mode": "freetype_mono"},
+#     "meta_location":  {"font": "noto_sans_sc_regular", "size": 18, "size_compact": 16, "mode": "freetype_mono"},
+# }
+E6_TYPOGRAPHY = {}
+
+

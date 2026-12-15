@@ -16,6 +16,7 @@ Waveshare RPi Zero PhotoPainter (7.3 寸 E6 六色墨水屏, 800x480) 每日相�
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -27,6 +28,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
+
+from text_renderer import (
+    FontRegistry,
+    TextRenderer,
+    TypographyConfig,
+    VALID_SUPERSAMPLE_SCALES,
+    VALID_TEXT_MODES,
+    composite_text_mask,
+    render_text_bar_layers,
+)
 
 import importlib.util
 from types import SimpleNamespace
@@ -133,10 +144,37 @@ def get_runtime_config() -> Dict[str, Any]:
 
     on_this_day_window = max(0, int(getattr(cfg, "E6_ON_THIS_DAY_WINDOW_DAYS", 14) or 14))
 
+    text_render_mode = str(getattr(cfg, "E6_TEXT_RENDER_MODE", "legacy") or "legacy").strip().lower()
+    if text_render_mode not in VALID_TEXT_MODES:
+        text_render_mode = "legacy"
+
+    text_threshold_raw = getattr(cfg, "E6_TEXT_THRESHOLD", None)
+    if text_threshold_raw is None:
+        text_threshold = 128 if text_render_mode == "supersample" else 165
+    else:
+        text_threshold = max(1, min(254, int(text_threshold_raw)))
+
+    text_supersample_scale = int(getattr(cfg, "E6_TEXT_SUPERSAMPLE_SCALE", 4) or 4)
+    if text_supersample_scale not in VALID_SUPERSAMPLE_SCALES:
+        text_supersample_scale = 4
+
+    font_dirs_raw = getattr(cfg, "E6_FONT_DIRS", []) or []
+    font_dirs = [_resolve_path(str(d), ".") for d in font_dirs_raw if str(d).strip()]
+
+    typography_raw = getattr(cfg, "E6_TYPOGRAPHY", None)
+    typography = TypographyConfig.from_dict(
+        typography_raw if isinstance(typography_raw, dict) else None,
+        default_font=font_path,
+        default_mode=text_render_mode,
+        default_threshold=text_threshold,
+        default_supersample_scale=text_supersample_scale,
+    )
+
     return {
         "db_path": db_path,
         "bin_output_dir": bin_output_dir,
         "font_path": font_path,
+        "font_dirs": font_dirs,
         "memory_threshold": float(getattr(cfg, "MEMORY_THRESHOLD", 70.0) or 70.0),
         "daily_photo_quantity": max(1, int(getattr(cfg, "DAILY_PHOTO_QUANTITY", 5) or 5)),
         "default_orientation": default_orientation,
@@ -148,6 +186,10 @@ def get_runtime_config() -> Dict[str, Any]:
         "crop_mode": crop_mode,
         "daily_fallback_mode": fallback_mode,
         "on_this_day_window_days": on_this_day_window,
+        "text_render_mode": text_render_mode,
+        "text_threshold": text_threshold,
+        "text_supersample_scale": text_supersample_scale,
+        "typography": typography,
     }
 
 
@@ -601,21 +643,51 @@ def render_e6_indexed(
     sharpness: float = 1.10,
     crop_mode: str = "cover",
     text_threshold: int = 165,
+    text_mode: Optional[str] = None,
+    supersample_scale: int = 4,
+    typography: Optional[TypographyConfig] = None,
+    text_renderer: Optional[TextRenderer] = None,
 ) -> Image.Image:
     """
-    渲染并量化为 6 色索引图（PIL mode="P"，索引值严格位于 0..5，对应 E6_HW_INDICES）。
+    渲染并量化为 6 色索引图（PIL mode="P"，索引值严格位于 0..5，对应 E6_HW_INDICES）：
+    - 图片层：保留六色校准调色板 + Floyd-Steinberg 抖动量化
+    - 文字层：在屏幕原生分辨率上独立渲染 1-bit Mask，并在图片量化完成后直接写入 E6 原生色索引；
+      合成后绝不再执行缩放、抖动或二次量化
     - landscape: 返回 800x480
     - portrait:  返回 480x800（正立方向，方便保存预览图；导出 BIN 时再旋转至 800x480 物理显存方向）
     """
     if orientation not in VALID_ORIENTATIONS:
         raise ValueError(f"不支持的方向: {orientation}，应为 {VALID_ORIENTATIONS}")
 
+    resolved_font = resolve_font_path(font_path)
+
+    effective_mode = (text_mode or (typography.default_mode if typography is not None else "legacy")).strip().lower()
+    if effective_mode not in VALID_TEXT_MODES:
+        effective_mode = "legacy"
+
+    if typography is not None:
+        typo = copy.deepcopy(typography)
+        if text_mode is not None:
+            typo.default_mode = effective_mode
+        if font_path is not None and typo.default_font is None:
+            typo.default_font = resolved_font
+        if typo.default_font is None:
+            typo.default_font = resolved_font
+    else:
+        typo = TypographyConfig.from_dict(
+            None,
+            default_font=resolved_font,
+            default_mode=effective_mode,
+            default_threshold=text_threshold,
+            default_supersample_scale=supersample_scale,
+        )
+
     if orientation == "landscape":
         canvas_w, canvas_h = EPD_WIDTH, EPD_HEIGHT
-        text_h = 84
+        text_h = typo.landscape_bar_height
     else:
         canvas_w, canvas_h = EPD_HEIGHT, EPD_WIDTH
-        text_h = 100
+        text_h = typo.portrait_bar_height
 
     photo_h = canvas_h - text_h
 
@@ -638,19 +710,51 @@ def render_e6_indexed(
     pal_img = _build_palette_image(palette_mode)
     photo_q = photo_enhanced.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
 
-    # 2) 底部文字栏纯黑白锐利量化（0=黑，1=白），杜绝彩色噪点
-    resolved_font = resolve_font_path(font_path)
-    text_bar_l = _render_text_bar_l(item, canvas_w, text_h, orientation, resolved_font)
-    # 灰度 < text_threshold -> 0(黑)，否则 -> 1(白)
-    lut = [0 if v < text_threshold else 1 for v in range(256)]
-    text_bar_idx = text_bar_l.point(lut, mode="P")
-    text_bar_idx.putpalette(pal_img.getpalette())
-
-    # 3) 拼接到最终 P 模式索引图
-    canvas_p = Image.new("P", (canvas_w, canvas_h), color=1)
+    # 2) 建立原生分辨率 P 模式画布并先写入已量化照片层
+    canvas_p = Image.new("P", (canvas_w, canvas_h), color=int(typo.bar_bg_color_index))
     canvas_p.putpalette(pal_img.getpalette())
     canvas_p.paste(photo_q, (0, 0))
-    canvas_p.paste(text_bar_idx, (0, photo_h))
+
+    # 3) 独立生成原生分辨率 1-bit 文字图层并直接写入 E6 原生调色板索引（无二次抖动/缩放）
+    is_pure_legacy_baseline = (
+        effective_mode == "legacy"
+        and typography is None
+        and text_h == (84 if orientation == "landscape" else 100)
+    )
+    if is_pure_legacy_baseline:
+        text_bar_l = _render_text_bar_l(item, canvas_w, text_h, orientation, resolved_font)
+        mask_1bit = text_bar_l.point([255 if v < text_threshold else 0 for v in range(256)], mode="1")
+        composite_text_mask(
+            canvas_p,
+            mask_1bit,
+            (0, photo_h),
+            fg_index=0,
+            bg_index=1,
+            fill_bg=True,
+        )
+    else:
+        date_display = format_date_display(item.get("date") or "")
+        loc_display = format_location(item.get("lat"), item.get("lon"), item.get("city") or "")
+        layers = render_text_bar_layers(
+            side_text=item.get("side") or "",
+            date_display=date_display,
+            loc_display=loc_display,
+            width=canvas_w,
+            height=text_h,
+            orientation=orientation,
+            typography=typo,
+            renderer=text_renderer,
+        )
+        for idx_layer, (mask_1bit, fg_idx) in enumerate(layers):
+            composite_text_mask(
+                canvas_p,
+                mask_1bit,
+                (0, photo_h),
+                fg_index=fg_idx,
+                bg_index=int(typo.bar_bg_color_index),
+                fill_bg=(idx_layer == 0),
+            )
+
     return canvas_p
 
 
@@ -738,6 +842,10 @@ def render_daily_batch(
     output_root: Optional[Path] = None,
     font_path: Optional[Path] = None,
     rng: Optional[random.Random] = None,
+    text_mode: Optional[str] = None,
+    text_threshold: Optional[int] = None,
+    supersample_scale: Optional[int] = None,
+    typography: Optional[TypographyConfig] = None,
 ) -> Dict[str, Any]:
     rc = get_runtime_config()
     target_date = today or dt.date.today()
@@ -747,6 +855,11 @@ def render_daily_batch(
     target_db = db_path or rc["db_path"]
     target_out_base = (output_root or rc["bin_output_dir"]) / "73e"
     target_font = font_path if font_path is not None else rc["font_path"]
+    target_text_mode = text_mode or rc["text_render_mode"]
+    target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
+    target_ss = supersample_scale if supersample_scale is not None else rc["text_supersample_scale"]
+    target_typo = typography if typography is not None else (rc["typography"] if rc["text_render_mode"] != "legacy" or getattr(cfg, "E6_TYPOGRAPHY", None) else None)
+    tr = TextRenderer(FontRegistry(rc["font_dirs"]))
 
     items = load_sim_rows(target_db)
     if not items:
@@ -795,6 +908,11 @@ def render_daily_batch(
                 contrast=rc["contrast"],
                 sharpness=rc["sharpness"],
                 crop_mode=rc["crop_mode"],
+                text_threshold=target_text_threshold,
+                text_mode=target_text_mode,
+                supersample_scale=target_ss,
+                typography=target_typo,
+                text_renderer=tr,
             )
             preview_rgb = indexed_to_preview_rgb(indexed_img, palette_mode=target_palette)
             bin_data = pack_e6_4bpp(indexed_img)
@@ -838,6 +956,7 @@ def render_daily_batch(
         "default_orientation": rc["default_orientation"],
         "orientations": target_orientations,
         "palette_mode": target_palette,
+        "text_render_mode": target_text_mode,
         "count": len(photos),
         "selection_info": info,
         "photos": meta_photos,
@@ -920,6 +1039,10 @@ def render_random_photo_on_demand(
     output_root: Optional[Path] = None,
     font_path: Optional[Path] = None,
     rng: Optional[random.Random] = None,
+    text_mode: Optional[str] = None,
+    text_threshold: Optional[int] = None,
+    supersample_scale: Optional[int] = None,
+    typography: Optional[TypographyConfig] = None,
 ) -> Dict[str, Any]:
     """从全库随机抽取一张未重复照片，实时渲染横/竖双方向 E6 产物到 73e/<orient>/random.{bin,png}。"""
     rc = get_runtime_config()
@@ -928,6 +1051,11 @@ def render_random_photo_on_demand(
     target_db = db_path or rc["db_path"]
     target_out_base = (output_root or rc["bin_output_dir"]) / "73e"
     target_font = font_path if font_path is not None else rc["font_path"]
+    target_text_mode = text_mode or rc["text_render_mode"]
+    target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
+    target_ss = supersample_scale if supersample_scale is not None else rc["text_supersample_scale"]
+    target_typo = typography if typography is not None else (rc["typography"] if rc["text_render_mode"] != "legacy" or getattr(cfg, "E6_TYPOGRAPHY", None) else None)
+    tr = TextRenderer(FontRegistry(rc["font_dirs"]))
     r = rng if rng is not None else random.Random()
 
     items = load_library_rows(target_db)
@@ -962,6 +1090,11 @@ def render_random_photo_on_demand(
             contrast=rc["contrast"],
             sharpness=rc["sharpness"],
             crop_mode=rc["crop_mode"],
+            text_threshold=target_text_threshold,
+            text_mode=target_text_mode,
+            supersample_scale=target_ss,
+            typography=target_typo,
+            text_renderer=tr,
         )
         preview_rgb = indexed_to_preview_rgb(indexed_img, palette_mode=target_palette)
         bin_data = pack_e6_4bpp(indexed_img)
@@ -993,6 +1126,7 @@ def render_random_photo_on_demand(
         "total_library": len(items),
         "orientations": target_orientations,
         "palette_mode": target_palette,
+        "text_render_mode": target_text_mode,
         "files": files_meta,
     }
     meta_path = target_out_base / "random_meta.json"
@@ -1025,6 +1159,25 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="E6 色板模式：calibrated 或 standard",
     )
+    parser.add_argument(
+        "--text-mode",
+        choices=VALID_TEXT_MODES,
+        default=None,
+        help="文字渲染模式：legacy | pillow_mono | freetype_mono | supersample | bitmap",
+    )
+    parser.add_argument(
+        "--text-threshold",
+        type=int,
+        default=None,
+        help="文字二值化阈值（仅 legacy / supersample 生效，如 110..185）",
+    )
+    parser.add_argument(
+        "--supersample-scale",
+        type=int,
+        choices=VALID_SUPERSAMPLE_SCALES,
+        default=None,
+        help="supersample 超采样倍率：2 | 4 | 8",
+    )
     return parser.parse_args()
 
 
@@ -1043,6 +1196,9 @@ def main() -> None:
         orientations=orientations,
         count=args.count,
         palette_mode=args.palette,
+        text_mode=args.text_mode,
+        text_threshold=args.text_threshold,
+        supersample_scale=args.supersample_scale,
     )
 
 

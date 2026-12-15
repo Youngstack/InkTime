@@ -2036,6 +2036,7 @@ def sim_render():
         if mode in ("73e_landscape", "73e_portrait"):
             orient = "landscape" if mode == "73e_landscape" else "portrait"
             rc = rdp73e.get_runtime_config()
+            req_text_mode = (request.args.get("text_mode", "") or "").strip().lower() or None
             idx_img = rdp73e.render_e6_indexed(
                 meta,
                 orientation=orient,
@@ -2045,6 +2046,10 @@ def sim_render():
                 contrast=rc["contrast"],
                 sharpness=rc["sharpness"],
                 crop_mode=rc["crop_mode"],
+                text_threshold=rc["text_threshold"],
+                text_mode=req_text_mode or rc["text_render_mode"],
+                supersample_scale=rc["text_supersample_scale"],
+                typography=rc["typography"],
             )
             img_dithered = rdp73e.indexed_to_preview_rgb(idx_img, palette_mode=palette_mode)
         else:
