@@ -1288,6 +1288,7 @@ def render_text_bar_layers(
     runs: List[Tuple[int, int, str, TextStyle]] = []
 
     if orientation == "landscape":
+        extra_h = max(0, height - 84)
         style_cap_lg = typography.style_for("caption_single")
         lines = tr.wrap_text(side_clean, style_cap_lg, text_width, max_lines=2)
         if len(lines) <= 1:
@@ -1295,7 +1296,7 @@ def render_text_bar_layers(
             style_loc = typography.style_for("meta_location", compact=False)
             if lines:
                 runs.append((padding_x, 12, lines[0], style_cap_lg))
-            meta_y = 50
+            meta_y = 50 + extra_h
         else:
             style_cap_sm = typography.style_for("caption_multi")
             style_date = typography.style_for("meta_date", compact=True)
@@ -1306,8 +1307,9 @@ def render_text_bar_layers(
             for line in lines:
                 runs.append((padding_x, y, line, style_cap_sm))
                 y += step
-            meta_y = 56
+            meta_y = 56 + extra_h
     else:
+        extra_h = max(0, height - 100)
         style_cap = typography.style_for("portrait_caption")
         style_date = typography.style_for("portrait_meta")
         style_loc = typography.style_for("portrait_meta")
@@ -1318,7 +1320,7 @@ def render_text_bar_layers(
             for line in lines:
                 runs.append((padding_x, y, line, style_cap))
                 y += step
-        meta_y = 66
+        meta_y = 66 + extra_h
 
     if date_display:
         runs.append((padding_x, meta_y, date_display, style_date))
@@ -1342,3 +1344,355 @@ def render_text_bar_layers(
         mask = tr.render_text_mask((width, height), color_runs, divider_y=div_y)
         layers.append((mask, fg_idx))
     return layers
+
+
+# ========== 产品化 Web 配置层（浅显易懂选项 + 持久化 + 实时预览） ==========
+
+UI_STYLE_PRESETS: Tuple[Dict[str, Any], ...] = (
+    {
+        "id": "legacy",
+        "label": "经典默认",
+        "desc": "沿用原版渲染方式，随时可一键回退",
+        "mode": "legacy",
+        "supports_weight": True,
+        "default_weight": "bold",
+    },
+    {
+        "id": "sharp_mono",
+        "label": "锐利清晰（推荐试看）",
+        "desc": "像素网格对齐，消除肥边与不规则锯齿，横竖笔画干净利落",
+        "mode": "freetype_mono",
+        "supports_weight": False,
+        "default_weight": "standard",
+    },
+    {
+        "id": "balanced_hd",
+        "label": "高精均衡",
+        "desc": "4 倍超精细采样后取平均，笔画粗细过渡均匀，可自由调深浅",
+        "mode": "supersample",
+        "supersample_scale": 4,
+        "supports_weight": True,
+        "default_weight": "standard",
+    },
+    {
+        "id": "slim_mono",
+        "label": "极简纤细",
+        "desc": "轻量单色直出，轮廓清爽偏细",
+        "mode": "pillow_mono",
+        "supports_weight": False,
+        "default_weight": "standard",
+    },
+    {
+        "id": "retro_pixel",
+        "label": "复古像素点阵",
+        "desc": "使用原生像素点阵字体（自动匹配清晰整数像素字号）",
+        "mode": "bitmap",
+        "supports_weight": False,
+        "default_weight": "standard",
+    },
+)
+
+UI_WEIGHT_LEVELS: Tuple[Dict[str, Any], ...] = (
+    {"id": "light", "label": "偏细清爽", "threshold": 110},
+    {"id": "standard", "label": "标准适中", "threshold": 128},
+    {"id": "medium", "label": "微粗醒目", "threshold": 145},
+    {"id": "bold", "label": "浓郁加粗（旧默认）", "threshold": 165},
+    {"id": "heavy", "label": "极浓厚重", "threshold": 185},
+)
+
+UI_SIZE_PRESETS: Tuple[Dict[str, Any], ...] = (
+    {
+        "id": "compact",
+        "label": "紧凑小号",
+        "desc": "正文 20px / 日期 16px，留白更宽裕",
+        "landscape_bar_height": 84,
+        "portrait_bar_height": 100,
+        "caption_single": 20,
+        "caption_multi": 18,
+        "caption_multi_lh": 21,
+        "meta": 16,
+        "meta_compact": 15,
+        "portrait_caption": 20,
+        "portrait_meta": 18,
+    },
+    {
+        "id": "standard",
+        "label": "标准适中（默认）",
+        "desc": "正文 22px / 日期 18px，与原版比例一致",
+        "landscape_bar_height": 84,
+        "portrait_bar_height": 100,
+        "caption_single": 22,
+        "caption_multi": 19,
+        "caption_multi_lh": 22,
+        "meta": 18,
+        "meta_compact": 16,
+        "portrait_caption": 22,
+        "portrait_meta": 20,
+    },
+    {
+        "id": "large",
+        "label": "大字清晰",
+        "desc": "正文 25px / 日期 19px，文字栏稍增高，远看更轻松",
+        "landscape_bar_height": 94,
+        "portrait_bar_height": 108,
+        "caption_single": 25,
+        "caption_multi": 21,
+        "caption_multi_lh": 24,
+        "meta": 19,
+        "meta_compact": 17,
+        "portrait_caption": 24,
+        "portrait_meta": 21,
+    },
+)
+
+UI_DATE_COLORS: Tuple[Dict[str, Any], ...] = (
+    {"id": "black", "label": "经典纯黑", "color_index": 0},
+    {"id": "red", "label": "墨水屏红", "color_index": 3},
+    {"id": "blue", "label": "墨水屏蓝", "color_index": 4},
+    {"id": "green", "label": "墨水屏绿", "color_index": 5},
+)
+
+_FRIENDLY_FONT_NAMES: Dict[str, str] = {
+    "lxgw_wenkai_screen": "霞鹜文楷 · 墨水屏优化版",
+    "lxgw_wenkai_regular": "霞鹜文楷 · 常规体",
+    "lxgw_wenkai_medium": "霞鹜文楷 · 中粗体",
+    "noto_sans_sc_regular": "思源黑体 · 常规",
+    "noto_sans_sc_medium": "思源黑体 · 中粗",
+    "noto_sans_sc_bold": "思源黑体 · 粗体",
+    "noto_serif_sc_regular": "思源宋体 · 常规",
+    "noto_serif_sc_bold": "思源宋体 · 粗体",
+    "wqy_zenhei_sharp": "文泉驿点阵正黑（原生点阵）",
+    "wqy_zenhei_regular": "文泉驿正黑 · 常规",
+    "chillbitmap_16px": "寒蝉点阵体（16px 像素风）",
+    "unifont_16px": "Unifont（16px 像素风）",
+}
+
+DEFAULT_UI_TYPOGRAPHY_SETTINGS: Dict[str, Any] = {
+    "style_preset": "legacy",
+    "weight_level": "bold",
+    "size_preset": "standard",
+    "caption_font": "auto",
+    "meta_font": "same",
+    "date_color": "black",
+}
+
+
+def friendly_font_label(spec: FontSpec) -> str:
+    if spec.key in _FRIENDLY_FONT_NAMES:
+        return _FRIENDLY_FONT_NAMES[spec.key]
+    suffix = "（点阵）" if spec.is_bitmap else (f" · {spec.weight}" if spec.weight else "")
+    return f"{spec.family}{suffix}"
+
+
+def list_friendly_fonts(registry: FontRegistry) -> List[Dict[str, Any]]:
+    """过滤杂乱的多语言重复子面，仅向 Web 页面展示面向中文用户的清晰字体选项。"""
+    items: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    # 过滤非简体子面（JP/KR/TC/HK/Mono），保留所有简体中文、用户自定义 /data/fonts 字体与点阵字体
+    skip_tokens = ("_jp_", "_kr_", "_tc_", "_hk_", "mono_cjk", "wqy_zenhei_mono")
+    for sp in registry.list_fonts():
+        if sp.key in seen_keys:
+            continue
+        is_user_font = any(str(sp.path).startswith(str(d)) for d in registry.search_dirs[:3])
+        if not is_user_font and any(tok in sp.key for tok in skip_tokens):
+            continue
+        seen_keys.add(sp.key)
+        items.append(
+            {
+                "key": sp.key,
+                "label": friendly_font_label(sp),
+                "is_bitmap": sp.is_bitmap,
+                "native_sizes": list(sp.native_sizes),
+                "path": str(sp.path),
+            }
+        )
+    return items
+
+
+def normalize_ui_typography_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    data = raw if isinstance(raw, dict) else {}
+    valid_styles = {p["id"] for p in UI_STYLE_PRESETS}
+    valid_weights = {w["id"] for w in UI_WEIGHT_LEVELS}
+    valid_sizes = {s["id"] for s in UI_SIZE_PRESETS}
+    valid_colors = {c["id"] for c in UI_DATE_COLORS}
+
+    style_id = str(data.get("style_preset", DEFAULT_UI_TYPOGRAPHY_SETTINGS["style_preset"]) or "legacy").strip()
+    if style_id not in valid_styles:
+        style_id = "legacy"
+
+    weight_id = str(data.get("weight_level", DEFAULT_UI_TYPOGRAPHY_SETTINGS["weight_level"]) or "standard").strip()
+    if weight_id not in valid_weights:
+        weight_id = "bold" if style_id == "legacy" else "standard"
+
+    size_id = str(data.get("size_preset", DEFAULT_UI_TYPOGRAPHY_SETTINGS["size_preset"]) or "standard").strip()
+    if size_id not in valid_sizes:
+        size_id = "standard"
+
+    date_color = str(data.get("date_color", DEFAULT_UI_TYPOGRAPHY_SETTINGS["date_color"]) or "black").strip()
+    if date_color not in valid_colors:
+        date_color = "black"
+
+    caption_font = str(data.get("caption_font", "auto") or "auto").strip()
+    meta_font = str(data.get("meta_font", "same") or "same").strip()
+
+    return {
+        "style_preset": style_id,
+        "weight_level": weight_id,
+        "size_preset": size_id,
+        "caption_font": caption_font,
+        "meta_font": meta_font,
+        "date_color": date_color,
+    }
+
+
+def build_typography_from_ui_settings(
+    ui_settings: Dict[str, Any],
+    *,
+    default_font: Optional[Path] = None,
+    registry: Optional[FontRegistry] = None,
+) -> TypographyConfig:
+    """将浅显的 Web 配置翻译为底层 TypographyConfig。"""
+    s = normalize_ui_typography_settings(ui_settings)
+    preset = next(p for p in UI_STYLE_PRESETS if p["id"] == s["style_preset"])
+    weight = next(w for w in UI_WEIGHT_LEVELS if w["id"] == s["weight_level"])
+    sz = next(x for x in UI_SIZE_PRESETS if x["id"] == s["size_preset"])
+    dcol = next(c for c in UI_DATE_COLORS if c["id"] == s["date_color"])
+
+    mode = str(preset["mode"])
+    ss_scale = int(preset.get("supersample_scale", 4))
+    threshold = int(weight["threshold"])
+
+    # 解析正文与日期/地点字体
+    cap_font_ref: Optional[str | Path] = None if s["caption_font"] in ("auto", "") else s["caption_font"]
+    if s["meta_font"] in ("same", ""):
+        meta_font_ref = cap_font_ref
+    elif s["meta_font"] == "auto":
+        meta_font_ref = None
+    else:
+        meta_font_ref = s["meta_font"]
+
+    # 复古像素点阵预设：若用户没手动选点阵字体，自动优先挑已安装的点阵体，并把字号对齐到 16px / 24px
+    cap_mode = mode
+    meta_mode = mode
+    cap_single_sz = int(sz["caption_single"])
+    cap_multi_sz = int(sz["caption_multi"])
+    meta_sz = int(sz["meta"])
+    meta_compact_sz = int(sz["meta_compact"])
+
+    if mode == "bitmap":
+        reg = registry or FontRegistry()
+        bmp = next((f for f in reg.list_fonts() if f.is_bitmap), None)
+        if cap_font_ref is None and bmp is not None:
+            cap_font_ref = bmp.key
+        if meta_font_ref is None and bmp is not None:
+            meta_font_ref = bmp.key
+        # 点阵模式下自动使用原生整数像素字号，避免拉伸畸变
+        if s["size_preset"] == "large":
+            cap_single_sz, cap_multi_sz, meta_sz, meta_compact_sz = 24, 16, 16, 16
+        else:
+            cap_single_sz, cap_multi_sz, meta_sz, meta_compact_sz = 16, 16, 16, 16
+    else:
+        # 若用户在非点阵模式下单独把日期/地点选成了点阵字体，自动为日期/地点启用 bitmap 16px
+        if meta_font_ref and registry is not None:
+            meta_sp = registry.resolve(meta_font_ref, prefer_bitmap=True)
+            if meta_sp and meta_sp.is_bitmap:
+                meta_mode = "bitmap"
+                meta_sz = 16
+                meta_compact_sz = 16
+
+    roles: Dict[str, Any] = {
+        "landscape_bar_height": int(sz["landscape_bar_height"]),
+        "portrait_bar_height": int(sz["portrait_bar_height"]),
+        "caption_single": {
+            "font": cap_font_ref,
+            "size": cap_single_sz,
+            "line_height": cap_single_sz + 4,
+            "mode": cap_mode,
+            "threshold": threshold,
+            "supersample_scale": ss_scale,
+            "color_index": 0,
+        },
+        "caption_multi": {
+            "font": cap_font_ref,
+            "size": cap_multi_sz,
+            "line_height": int(sz["caption_multi_lh"]),
+            "mode": cap_mode,
+            "threshold": threshold,
+            "supersample_scale": ss_scale,
+            "color_index": 0,
+        },
+        "meta_date": {
+            "font": meta_font_ref,
+            "size": meta_sz,
+            "size_compact": meta_compact_sz,
+            "line_height": meta_sz + 4,
+            "mode": meta_mode,
+            "threshold": threshold,
+            "supersample_scale": ss_scale,
+            "color_index": int(dcol["color_index"]),
+        },
+        "meta_location": {
+            "font": meta_font_ref,
+            "size": meta_sz,
+            "size_compact": meta_compact_sz,
+            "line_height": meta_sz + 4,
+            "mode": meta_mode,
+            "threshold": threshold,
+            "supersample_scale": ss_scale,
+            "color_index": 0,
+        },
+        "portrait_caption": {
+            "font": cap_font_ref,
+            "size": int(sz["portrait_caption"]) if cap_mode != "bitmap" else 16,
+            "line_height": (int(sz["portrait_caption"]) + 3) if cap_mode != "bitmap" else 22,
+            "mode": cap_mode,
+            "threshold": threshold,
+            "supersample_scale": ss_scale,
+            "color_index": 0,
+        },
+        "portrait_meta": {
+            "font": meta_font_ref,
+            "size": int(sz["portrait_meta"]) if meta_mode != "bitmap" else 16,
+            "line_height": (int(sz["portrait_meta"]) + 4) if meta_mode != "bitmap" else 20,
+            "mode": meta_mode,
+            "threshold": threshold,
+            "supersample_scale": ss_scale,
+            "color_index": int(dcol["color_index"]),
+        },
+    }
+    return TypographyConfig.from_dict(
+        roles,
+        default_font=default_font,
+        default_mode=mode,
+        default_threshold=threshold,
+        default_supersample_scale=ss_scale,
+    )
+
+
+def load_ui_typography_settings(settings_path: Path) -> Optional[Dict[str, Any]]:
+    import json
+
+    p = Path(settings_path)
+    if not p.is_file():
+        return None
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return normalize_ui_typography_settings(raw)
+    except Exception as exc:
+        logger.warning("读取文字样式配置失败 %s: %s", p, exc)
+    return None
+
+
+def save_ui_typography_settings(settings_path: Path, settings: Dict[str, Any]) -> Dict[str, Any]:
+    import json
+    import os
+
+    clean = normalize_ui_typography_settings(settings)
+    p = Path(settings_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+    return clean
+

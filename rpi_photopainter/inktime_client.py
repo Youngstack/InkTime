@@ -798,6 +798,33 @@ class InkTimePhotoPainterClient:
         resp.raise_for_status()
         return resp.json()
 
+    def get_server_typography(self) -> Dict[str, Any]:
+        """读取服务端当前文字/字体样式配置与可用中文字体清单。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/typography"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 10.0)
+        resp = requests.get(url, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def save_server_typography(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """保存文字/字体样式到服务端（可选立即重渲染当日图片）。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/typography"
+        timeout = max(float(self.cfg["http_timeout_sec"]), 60.0)
+        resp = requests.post(url, json=payload, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def fetch_server_typography_preview(self, params: Dict[str, str]) -> bytes:
+        """向服务端请求实时 E6 底部文字栏像素预览 PNG。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/typography/preview.png"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 15.0)
+        resp = requests.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        return resp.content
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="InkTime RPi Zero PhotoPainter (7.3\" E6) 客户端")

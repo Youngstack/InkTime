@@ -297,6 +297,10 @@ class TestWebPanel(unittest.TestCase):
         self.assertIn("rtc", st)
         self.assertIn("system", st)
         self.assertIn('id="cfgKey" type="password"', html_txt)
+        self.assertIn("文字与字体样式（实时预览）", html_txt)
+        self.assertIn("显示清晰度风格", html_txt)
+        self.assertIn("保存并刷上相框", html_txt)
+        self.assertIn("恢复旧版默认", html_txt)
 
 
 if __name__ == "__main__":

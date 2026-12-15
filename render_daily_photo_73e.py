@@ -35,7 +35,9 @@ from text_renderer import (
     TypographyConfig,
     VALID_SUPERSAMPLE_SCALES,
     VALID_TEXT_MODES,
+    build_typography_from_ui_settings,
     composite_text_mask,
+    load_ui_typography_settings,
     render_text_bar_layers,
 )
 
@@ -161,14 +163,29 @@ def get_runtime_config() -> Dict[str, Any]:
     font_dirs_raw = getattr(cfg, "E6_FONT_DIRS", []) or []
     font_dirs = [_resolve_path(str(d), ".") for d in font_dirs_raw if str(d).strip()]
 
-    typography_raw = getattr(cfg, "E6_TYPOGRAPHY", None)
-    typography = TypographyConfig.from_dict(
-        typography_raw if isinstance(typography_raw, dict) else None,
-        default_font=font_path,
-        default_mode=text_render_mode,
-        default_threshold=text_threshold,
-        default_supersample_scale=text_supersample_scale,
-    )
+    typography_settings_path = bin_output_dir.parent / "typography_settings.json"
+    ui_settings = load_ui_typography_settings(typography_settings_path)
+    ui_typography_active = ui_settings is not None
+
+    if ui_settings is not None:
+        reg = FontRegistry(font_dirs)
+        typography = build_typography_from_ui_settings(
+            ui_settings,
+            default_font=resolve_font_path(font_path),
+            registry=reg,
+        )
+        text_render_mode = typography.default_mode
+        text_threshold = typography.default_threshold
+        text_supersample_scale = typography.default_supersample_scale
+    else:
+        typography_raw = getattr(cfg, "E6_TYPOGRAPHY", None)
+        typography = TypographyConfig.from_dict(
+            typography_raw if isinstance(typography_raw, dict) else None,
+            default_font=font_path,
+            default_mode=text_render_mode,
+            default_threshold=text_threshold,
+            default_supersample_scale=text_supersample_scale,
+        )
 
     return {
         "db_path": db_path,
@@ -190,6 +207,9 @@ def get_runtime_config() -> Dict[str, Any]:
         "text_threshold": text_threshold,
         "text_supersample_scale": text_supersample_scale,
         "typography": typography,
+        "typography_settings_path": typography_settings_path,
+        "ui_typography_settings": ui_settings,
+        "ui_typography_active": ui_typography_active,
     }
 
 
@@ -858,7 +878,11 @@ def render_daily_batch(
     target_text_mode = text_mode or rc["text_render_mode"]
     target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
     target_ss = supersample_scale if supersample_scale is not None else rc["text_supersample_scale"]
-    target_typo = typography if typography is not None else (rc["typography"] if rc["text_render_mode"] != "legacy" or getattr(cfg, "E6_TYPOGRAPHY", None) else None)
+    target_typo = typography if typography is not None else (
+        rc["typography"]
+        if (rc["text_render_mode"] != "legacy" or rc.get("ui_typography_active") or getattr(cfg, "E6_TYPOGRAPHY", None))
+        else None
+    )
     tr = TextRenderer(FontRegistry(rc["font_dirs"]))
 
     items = load_sim_rows(target_db)
@@ -1054,7 +1078,11 @@ def render_random_photo_on_demand(
     target_text_mode = text_mode or rc["text_render_mode"]
     target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
     target_ss = supersample_scale if supersample_scale is not None else rc["text_supersample_scale"]
-    target_typo = typography if typography is not None else (rc["typography"] if rc["text_render_mode"] != "legacy" or getattr(cfg, "E6_TYPOGRAPHY", None) else None)
+    target_typo = typography if typography is not None else (
+        rc["typography"]
+        if (rc["text_render_mode"] != "legacy" or rc.get("ui_typography_active") or getattr(cfg, "E6_TYPOGRAPHY", None))
+        else None
+    )
     tr = TextRenderer(FontRegistry(rc["font_dirs"]))
     r = rng if rng is not None else random.Random()
 
