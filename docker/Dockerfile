@@ -4,9 +4,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai
 
-# 安装 exiftool（完整解析 HEIC/JPG GPS）、中文字体、基础构建库
+# 安装 exiftool（完整解析 HEIC/JPG GPS）、libfreetype6（供 freetype-py 单色 Hinting 使用）、中文字体
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     libimage-exiftool-perl \
+    libfreetype6 \
     fonts-wqy-zenhei \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
@@ -21,7 +22,8 @@ COPY . /app
 # 容器内快捷命令：Unraid 定时任务可直接 docker exec inktime inktime-render
 RUN printf '#!/usr/bin/env bash\nset -euo pipefail\ncd /app\nexec python3 /app/render_daily_photo_73e.py "$@"\n' > /usr/local/bin/inktime-render \
     && printf '#!/usr/bin/env bash\nset -euo pipefail\ncd /app\nexec python3 /app/analyze_photos.py "$@"\n' > /usr/local/bin/inktime-analyze \
-    && chmod +x /usr/local/bin/inktime-render /usr/local/bin/inktime-analyze /app/docker/entrypoint.sh
+    && printf '#!/usr/bin/env bash\nset -euo pipefail\ncd /app\nexec python3 /app/scripts/font_benchmark.py "$@"\n' > /usr/local/bin/inktime-font-bench \
+    && chmod +x /usr/local/bin/inktime-render /usr/local/bin/inktime-analyze /usr/local/bin/inktime-font-bench /app/docker/entrypoint.sh
 
 EXPOSE 8765
 
