@@ -677,18 +677,26 @@ class InkTimePhotoPainterClient:
         server_ok = self._wait_for_server_ready(wait_sec)
 
         mode = self.cfg.get("scheduled_mode", "daily")
-        if mode == "random" and server_ok:
-            try:
-                res = self.random_photo()
-            except Exception as exc:
-                logger.warning("定时全库随机拉取失败，回退今日精选/本地缓存: %s", exc)
+        res: Optional[Dict[str, Any]] = None
+        err_msg = ""
+        try:
+            if mode == "random" and server_ok:
+                try:
+                    res = self.random_photo()
+                except Exception as exc:
+                    logger.warning("定时全库随机拉取失败，回退今日精选/本地缓存: %s", exc)
+                    res = self.refresh(index=None, force=False)
+            else:
                 res = self.refresh(index=None, force=False)
-        else:
-            res = self.refresh(index=None, force=False)
-
-        if bool(self.cfg.get("telemetry_enabled", True)):
-            self.upload_diagnostics(event="scheduled_refresh", extra=res, include_logs=True)
-        return res
+            return res
+        except Exception as exc:
+            err_msg = str(exc)
+            raise
+        finally:
+            if bool(self.cfg.get("telemetry_enabled", True)):
+                event = "scheduled_refresh_error" if err_msg else "scheduled_refresh"
+                extra = {"error": err_msg} if err_msg else (res or {})
+                self.upload_diagnostics(event=event, extra=extra, include_logs=True)
 
     def upload_diagnostics(
         self,

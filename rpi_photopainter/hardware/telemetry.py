@@ -53,12 +53,43 @@ def collect_device_logs(
     """尽力采集 inktime systemd 日志与内核 WiFi/欠压摘要（免 root，失败自动降级为空）。"""
     journal_lines: List[str] = []
     try:
+        # 单独保留最近 20 条定时刷屏服务日志，防止被心跳或 Web 访问日志冲掉
+        refresh_lines: List[str] = []
+        proc_ref = subprocess.run(
+            ["journalctl", "--no-pager", "-n", "20", "-u", "inktime-refresh.service"],
+            capture_output=True,
+            text=True,
+            timeout=4.0,
+            check=False,
+        )
+        if proc_ref.returncode == 0 and proc_ref.stdout.strip():
+            refresh_lines = [
+                ln for ln in proc_ref.stdout.splitlines() if ln.strip() and not ln.startswith("-- ")
+            ]
+
         cmd = ["journalctl", "--no-pager", "-n", str(max(1, int(max_journal_lines)))]
         for unit in DEFAULT_UNITS:
             cmd.extend(["-u", unit])
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=4.0, check=False)
+        general_lines: List[str] = []
         if proc.returncode == 0 and proc.stdout.strip():
-            journal_lines = proc.stdout.splitlines()[-max_journal_lines:]
+            general_lines = proc.stdout.splitlines()[-max_journal_lines:]
+
+        if refresh_lines:
+            seen = set(general_lines)
+            missing_refresh = [ln for ln in refresh_lines if ln not in seen]
+            if missing_refresh:
+                keep_general = max(20, int(max_journal_lines) - len(missing_refresh) - 1)
+                journal_lines = (
+                    ["--- [inktime-refresh.service 最近刷屏记录] ---"]
+                    + missing_refresh
+                    + ["--- [近期综合服务日志] ---"]
+                    + general_lines[-keep_general:]
+                )
+            else:
+                journal_lines = general_lines
+        else:
+            journal_lines = general_lines
     except Exception as exc:
         logger.debug("采集 journalctl 日志跳过: %s", exc)
 
