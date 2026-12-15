@@ -2349,6 +2349,219 @@ def webui_device_page():
     return Response(DEVICE_DASHBOARD_HTML, mimetype="text/html; charset=utf-8")
 
 
+# ========== 产品化字体与文字风格配置 API（供树莓派 Web 控制台免改代码实时调节） ==========
+
+def _get_typography_settings_file() -> Path:
+    return BIN_OUTPUT_DIR.parent / "typography_settings.json"
+
+
+def _handle_typography_get():
+    from text_renderer import (
+        DEFAULT_UI_TYPOGRAPHY_SETTINGS,
+        FontRegistry,
+        UI_DATE_COLORS,
+        UI_SIZE_PRESETS,
+        UI_STYLE_PRESETS,
+        UI_WEIGHT_LEVELS,
+        friendly_font_label,
+        inspect_font_file,
+        list_friendly_fonts,
+        load_ui_typography_settings,
+    )
+
+    rc = rdp73e.get_runtime_config()
+    settings_file = _get_typography_settings_file()
+    saved = load_ui_typography_settings(settings_file)
+    current = saved if saved is not None else dict(DEFAULT_UI_TYPOGRAPHY_SETTINGS)
+
+    reg = FontRegistry(rc.get("font_dirs") or None)
+    default_font_path = rdp73e.resolve_font_path(rc.get("font_path"))
+    default_font_label = "系统自动选择"
+    if default_font_path and default_font_path.is_file():
+        reg.register_file(default_font_path)
+        specs = inspect_font_file(default_font_path)
+        default_font_label = friendly_font_label(specs[0]) if specs else default_font_path.stem
+
+    return jsonify(
+        {
+            "ok": True,
+            "customized": saved is not None,
+            "settings": current,
+            "default_font_label": default_font_label,
+            "style_presets": list(UI_STYLE_PRESETS),
+            "weight_levels": list(UI_WEIGHT_LEVELS),
+            "size_presets": list(UI_SIZE_PRESETS),
+            "date_colors": list(UI_DATE_COLORS),
+            "fonts": list_friendly_fonts(reg),
+        }
+    )
+
+
+def _handle_typography_save():
+    from text_renderer import (
+        DEFAULT_UI_TYPOGRAPHY_SETTINGS,
+        FontRegistry,
+        build_typography_from_ui_settings,
+        save_ui_typography_settings,
+    )
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
+
+    settings_file = _get_typography_settings_file()
+    reset = bool(body.get("reset", False))
+    rerender = bool(body.get("rerender", True))
+
+    rc = rdp73e.get_runtime_config()
+    reg = FontRegistry(rc.get("font_dirs") or None)
+    default_font_path = rdp73e.resolve_font_path(rc.get("font_path"))
+
+    if reset:
+        try:
+            settings_file.unlink(missing_ok=True)
+        except Exception:
+            pass
+        saved = dict(DEFAULT_UI_TYPOGRAPHY_SETTINGS)
+        built_typo = None
+    else:
+        saved = save_ui_typography_settings(settings_file, body)
+        built_typo = build_typography_from_ui_settings(saved, default_font=default_font_path, registry=reg)
+
+    rerendered = False
+    rerender_error = ""
+    if rerender and DB_PATH.exists():
+        try:
+            rdp73e.render_daily_batch(
+                db_path=DB_PATH,
+                output_root=BIN_OUTPUT_DIR,
+                typography=built_typo,
+                text_mode="legacy" if reset else (built_typo.default_mode if built_typo else None),
+                text_threshold=165 if reset else (built_typo.default_threshold if built_typo else None),
+            )
+            rerendered = True
+        except Exception as exc:
+            rerender_error = str(exc)
+
+    return jsonify(
+        {
+            "ok": True,
+            "reset": reset,
+            "settings": saved,
+            "rerendered": rerendered,
+            "rerender_error": rerender_error,
+        }
+    )
+
+
+def _handle_typography_preview():
+    from PIL import Image
+    from text_renderer import (
+        FontRegistry,
+        TextRenderer,
+        build_typography_from_ui_settings,
+        composite_text_mask,
+        load_ui_typography_settings,
+        normalize_ui_typography_settings,
+        render_text_bar_layers,
+    )
+
+    rc = rdp73e.get_runtime_config()
+    base_settings = load_ui_typography_settings(_get_typography_settings_file()) or {}
+    merged = dict(base_settings)
+    for k in ("style_preset", "weight_level", "size_preset", "caption_font", "meta_font", "date_color"):
+        if k in request.args and str(request.args.get(k, "")).strip() != "":
+            merged[k] = str(request.args.get(k, "")).strip()
+
+    clean = normalize_ui_typography_settings(merged)
+    reg = FontRegistry(rc.get("font_dirs") or None)
+    default_font_path = rdp73e.resolve_font_path(rc.get("font_path"))
+    if default_font_path and default_font_path.is_file():
+        reg.register_file(default_font_path)
+
+    typo = build_typography_from_ui_settings(clean, default_font=default_font_path, registry=reg)
+    tr = TextRenderer(registry=reg)
+
+    sample_text = (request.args.get("text") or "它们在枝头聚众闹事，落单的却是一场无声雪。").strip()
+    bar_w = rdp73e.EPD_WIDTH
+    bar_h = typo.landscape_bar_height
+
+    pal_img = rdp73e._build_palette_image(rc["palette_mode"])
+    canvas_p = Image.new("P", (bar_w, bar_h), color=int(typo.bar_bg_color_index))
+    canvas_p.putpalette(pal_img.getpalette())
+
+    layers = render_text_bar_layers(
+        side_text=sample_text,
+        date_display="2025.3.22",
+        loc_display="上海",
+        width=bar_w,
+        height=bar_h,
+        orientation="landscape",
+        typography=typo,
+        renderer=tr,
+    )
+    for i_layer, (mask_1bit, fg_idx) in enumerate(layers):
+        composite_text_mask(
+            canvas_p,
+            mask_1bit,
+            (0, 0),
+            fg_index=fg_idx,
+            bg_index=int(typo.bar_bg_color_index),
+            fill_bg=(i_layer == 0),
+        )
+
+    preview_rgb = rdp73e.indexed_to_preview_rgb(canvas_p, palette_mode=rc["palette_mode"])
+    zoom = 2 if str(request.args.get("zoom", "1")).strip() == "2" else 1
+    if zoom == 2:
+        preview_rgb = preview_rgb.resize((bar_w * 2, bar_h * 2), Image.Resampling.NEAREST)
+
+    bio = BytesIO()
+    preview_rgb.save(bio, format="PNG")
+    bio.seek(0)
+    resp = send_file(bio, mimetype="image/png", as_attachment=False)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.get("/static/inktime/<key>/73e/typography")
+def rpi_73e_typography_get(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_typography_get()
+
+
+@app.post("/static/inktime/<key>/73e/typography")
+def rpi_73e_typography_save(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_typography_save()
+
+
+@app.get("/static/inktime/<key>/73e/typography/preview.png")
+def rpi_73e_typography_preview(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_typography_preview()
+
+
+@app.get("/api/typography")
+def webui_typography_get():
+    _require_webui_enabled()
+    return _handle_typography_get()
+
+
+@app.post("/api/typography")
+def webui_typography_save():
+    _require_webui_enabled()
+    return _handle_typography_save()
+
+
+@app.get("/api/typography/preview.png")
+def webui_typography_preview():
+    _require_webui_enabled()
+    return _handle_typography_preview()
+
+
 @app.get("/files/")
 @app.get("/files/<path:subpath>")
 def browse(subpath: str = ""):

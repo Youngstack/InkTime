@@ -284,6 +284,76 @@ class TestServer73E(unittest.TestCase):
         self.assertEqual(r_page.status_code, 200)
         self.assertIn("远程诊断与日志中心", r_page.data.decode("utf-8"))
 
+    def test_typography_settings_save_preview_and_reset(self) -> None:
+        from io import BytesIO
+        from PIL import Image
+
+        # 鉴权校验：错误口令必须 404
+        self.assertEqual(self.client.get("/static/inktime/wrongkey/73e/typography").status_code, 404)
+        self.assertEqual(self.client.post("/static/inktime/wrongkey/73e/typography", json={}).status_code, 404)
+        self.assertEqual(self.client.get("/static/inktime/wrongkey/73e/typography/preview.png").status_code, 404)
+
+        # 1) 读取默认友好配置清单
+        r_get = self.client.get("/static/inktime/testsecretkey/73e/typography")
+        self.assertEqual(r_get.status_code, 200)
+        data = r_get.get_json()
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["customized"])
+        self.assertEqual(data["settings"]["style_preset"], "legacy")
+        self.assertGreaterEqual(len(data["style_presets"]), 5)
+        self.assertGreaterEqual(len(data["fonts"]), 1)
+
+        # 2) 实时预览 1x 与 2x 最近邻放大图
+        r_prev1 = self.client.get(
+            "/static/inktime/testsecretkey/73e/typography/preview.png?style_preset=sharp_mono&size_preset=large&date_color=red&zoom=1"
+        )
+        self.assertEqual(r_prev1.status_code, 200)
+        img1 = Image.open(BytesIO(r_prev1.data))
+        self.assertEqual(img1.size, (800, 94))
+
+        r_prev2 = self.client.get(
+            "/static/inktime/testsecretkey/73e/typography/preview.png?style_preset=balanced_hd&weight_level=standard&zoom=2"
+        )
+        self.assertEqual(r_prev2.status_code, 200)
+        img2 = Image.open(BytesIO(r_prev2.data))
+        self.assertEqual(img2.size, (1600, 168))
+
+        # 3) 保存新风格并触发重渲染
+        r_save = self.client.post(
+            "/static/inktime/testsecretkey/73e/typography",
+            json={
+                "style_preset": "sharp_mono",
+                "weight_level": "standard",
+                "size_preset": "large",
+                "caption_font": "auto",
+                "meta_font": "same",
+                "date_color": "blue",
+                "rerender": True,
+            },
+        )
+        self.assertEqual(r_save.status_code, 200)
+        saved = r_save.get_json()
+        self.assertTrue(saved["ok"])
+        self.assertTrue(saved["rerendered"])
+        self.assertEqual(saved["settings"]["style_preset"], "sharp_mono")
+        self.assertEqual(saved["settings"]["size_preset"], "large")
+
+        # 持久化生效
+        r_get2 = self.client.get("/static/inktime/testsecretkey/73e/typography")
+        self.assertTrue(r_get2.get_json()["customized"])
+        self.assertEqual(r_get2.get_json()["settings"]["date_color"], "blue")
+
+        # 4) 一键恢复旧版默认
+        r_reset = self.client.post(
+            "/static/inktime/testsecretkey/73e/typography",
+            json={"reset": True, "rerender": True},
+        )
+        self.assertEqual(r_reset.status_code, 200)
+        self.assertTrue(r_reset.get_json()["reset"])
+        r_get3 = self.client.get("/static/inktime/testsecretkey/73e/typography")
+        self.assertFalse(r_get3.get_json()["customized"])
+        self.assertEqual(r_get3.get_json()["settings"]["style_preset"], "legacy")
+
 
 if __name__ == "__main__":
     unittest.main()

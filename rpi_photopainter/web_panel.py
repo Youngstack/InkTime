@@ -142,7 +142,20 @@ PANEL_HTML = """<!DOCTYPE html>
     .input-group { display: flex; gap: 8px; }
     .input-group input { flex: 1; }
     .input-group button { padding: 8px 12px; font-size: 12px; white-space: nowrap; }
-    @media (max-width: 480px) { .btn-grid { grid-template-columns: 1fr; } }
+    .typo-preview-wrap {
+      background: #e8e8e8; border-radius: 10px; overflow-x: auto; border: 1px solid var(--line);
+      padding: 6px; margin-bottom: 10px; min-height: 76px; display: flex; align-items: center; justify-content: center;
+    }
+    .typo-preview-wrap img {
+      display: block; max-width: 100%; height: auto; image-rendering: pixelated; border-radius: 4px;
+    }
+    .typo-preview-wrap.zoom2 img { max-width: none; }
+    .typo-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .typo-desc { font-size: 12px; color: var(--muted); margin: -4px 0 10px; line-height: 1.45; }
+    .btn-row-3 { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; margin-top: 10px; }
+    @media (max-width: 480px) {
+      .btn-grid, .typo-grid, .btn-row-3 { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
@@ -171,6 +184,52 @@ PANEL_HTML = """<!DOCTYPE html>
         <button id="btnRotate180" onclick="runAction('/api/toggle-rotate180')">翻转 180°</button>
         <button id="btnRtcSync" onclick="runAction('/api/rtc/sync')">同步系统时间到 RTC</button>
         <button class="danger" id="btnClear" style="grid-column: 1 / -1;" onclick="if(confirm('确认清屏刷白？')) runAction('/api/clear')">清屏保养</button>
+      </div>
+    </div>
+
+    <div class="card" id="typoCard">
+      <div class="card-head">
+        <div class="card-title">文字与字体样式（实时预览）</div>
+        <span class="chip" id="typoChip">加载中...</span>
+      </div>
+      <div class="typo-preview-wrap" id="typoPreviewWrap">
+        <img id="typoPreviewImg" alt="底部文字效果预览" onerror="this.style.display='none';" />
+      </div>
+      <div class="analyze-opts" style="margin: 0 0 10px;">
+        <label><input type="checkbox" id="chkTypoZoom2" onchange="updateTypoPreview()" /> 放大 2 倍看笔画细节（左右可拖动）</label>
+        <span id="typoPreviewHint" style="font-size:12px;">调整下方选项即刻预览</span>
+      </div>
+      <div class="typo-grid">
+        <div class="form-row">
+          <label>显示清晰度风格</label>
+          <select id="typoStyle" onchange="onTypoStyleChange()"></select>
+        </div>
+        <div class="form-row" id="typoWeightRow">
+          <label>笔画深浅 / 粗细</label>
+          <select id="typoWeight" onchange="updateTypoPreview()"></select>
+        </div>
+        <div class="form-row">
+          <label>文字大小</label>
+          <select id="typoSize" onchange="updateTypoPreview()"></select>
+        </div>
+        <div class="form-row">
+          <label>日期文字颜色</label>
+          <select id="typoDateColor" onchange="updateTypoPreview()"></select>
+        </div>
+        <div class="form-row">
+          <label>正文字体</label>
+          <select id="typoCaptionFont" onchange="updateTypoPreview()"></select>
+        </div>
+        <div class="form-row">
+          <label>日期与地点字体</label>
+          <select id="typoMetaFont" onchange="updateTypoPreview()"></select>
+        </div>
+      </div>
+      <div class="typo-desc" id="typoStyleDesc"></div>
+      <div class="btn-row-3">
+        <button class="primary" id="btnTypoApply" onclick="saveTypography(true)">保存并刷上相框</button>
+        <button id="btnTypoSaveOnly" onclick="saveTypography(false)">仅保存配置</button>
+        <button id="btnTypoReset" onclick="resetTypography()">恢复旧版默认</button>
       </div>
     </div>
 
@@ -583,8 +642,176 @@ PANEL_HTML = """<!DOCTYPE html>
       }
     }
 
+    let __typoPresets = [];
+
+    function _fillSelect(elId, options, selectedVal) {
+      const el = document.getElementById(elId);
+      el.innerHTML = '';
+      for (const opt of options) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (opt.value === selectedVal) o.selected = true;
+        el.appendChild(o);
+      }
+    }
+
+    function _collectTypoPayload() {
+      return {
+        style_preset: document.getElementById('typoStyle').value || 'legacy',
+        weight_level: document.getElementById('typoWeight').value || 'standard',
+        size_preset: document.getElementById('typoSize').value || 'standard',
+        caption_font: document.getElementById('typoCaptionFont').value || 'auto',
+        meta_font: document.getElementById('typoMetaFont').value || 'same',
+        date_color: document.getElementById('typoDateColor').value || 'black',
+      };
+    }
+
+    function onTypoStyleChange(skipPreview=false) {
+      const styleId = document.getElementById('typoStyle').value;
+      const preset = __typoPresets.find(p => p.id === styleId);
+      const descEl = document.getElementById('typoStyleDesc');
+      const weightRow = document.getElementById('typoWeightRow');
+      const weightSel = document.getElementById('typoWeight');
+      if (preset) {
+        descEl.textContent = preset.desc || '';
+        const enabled = !!preset.supports_weight;
+        weightSel.disabled = !enabled;
+        weightRow.style.opacity = enabled ? '1' : '0.45';
+        if (!skipPreview && enabled && preset.default_weight && styleId === 'balanced_hd' && weightSel.value === 'bold') {
+          weightSel.value = preset.default_weight;
+        }
+      } else {
+        descEl.textContent = '';
+      }
+      if (!skipPreview) updateTypoPreview();
+    }
+
+    function updateTypoPreview() {
+      const p = _collectTypoPayload();
+      const zoom2 = document.getElementById('chkTypoZoom2').checked;
+      const wrap = document.getElementById('typoPreviewWrap');
+      wrap.className = 'typo-preview-wrap' + (zoom2 ? ' zoom2' : '');
+      const qs = new URLSearchParams({
+        style_preset: p.style_preset,
+        weight_level: p.weight_level,
+        size_preset: p.size_preset,
+        caption_font: p.caption_font,
+        meta_font: p.meta_font,
+        date_color: p.date_color,
+        zoom: zoom2 ? '2' : '1',
+        t: String(Date.now()),
+      });
+      const img = document.getElementById('typoPreviewImg');
+      const hint = document.getElementById('typoPreviewHint');
+      hint.textContent = '预览生成中...';
+      img.onload = () => {
+        img.style.display = 'block';
+        hint.textContent = zoom2 ? '当前为 2 倍像素放大预览' : '1:1 真实墨水屏像素预览';
+      };
+      img.onerror = () => {
+        hint.textContent = '预览加载失败（请确认 Unraid 已升级到最新版）';
+      };
+      img.src = '/api/typography/preview.png?' + qs.toString();
+    }
+
+    async function loadTypography() {
+      const chip = document.getElementById('typoChip');
+      try {
+        const res = await fetch('/api/typography');
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        __typoPresets = d.style_presets || [];
+        const s = d.settings || {};
+
+        _fillSelect('typoStyle', __typoPresets.map(x => ({value: x.id, label: x.label})), s.style_preset || 'legacy');
+        _fillSelect('typoWeight', (d.weight_levels || []).map(x => ({value: x.id, label: x.label})), s.weight_level || 'bold');
+        _fillSelect('typoSize', (d.size_presets || []).map(x => ({value: x.id, label: x.label})), s.size_preset || 'standard');
+        _fillSelect('typoDateColor', (d.date_colors || []).map(x => ({value: x.id, label: x.label})), s.date_color || 'black');
+
+        const defLabel = d.default_font_label ? ('跟随默认（' + d.default_font_label + '）') : '跟随系统默认';
+        const fontOpts = [{value: 'auto', label: defLabel}].concat(
+          (d.fonts || []).map(f => ({value: f.key, label: f.label}))
+        );
+        const metaOpts = [{value: 'same', label: '与正文一致'}].concat(
+          (d.fonts || []).map(f => ({value: f.key, label: f.label}))
+        );
+        _fillSelect('typoCaptionFont', fontOpts, s.caption_font || 'auto');
+        _fillSelect('typoMetaFont', metaOpts, s.meta_font || 'same');
+
+        const activePreset = __typoPresets.find(x => x.id === (s.style_preset || 'legacy'));
+        chip.textContent = activePreset ? activePreset.label.replace(/（.*）/, '') : '经典默认';
+        chip.className = 'chip ' + (d.customized ? 'ok' : '');
+
+        onTypoStyleChange(true);
+        updateTypoPreview();
+      } catch (e) {
+        chip.textContent = '服务端未支持/离线';
+        chip.className = 'chip warn';
+        document.getElementById('typoStyleDesc').textContent = '请先将 Unraid 服务端升级到最新版后即可在此直接调节文字样式。';
+      }
+    }
+
+    async function saveTypography(refreshScreen) {
+      const btns = document.querySelectorAll('#btnTypoApply,#btnTypoSaveOnly,#btnTypoReset');
+      btns.forEach(b => b.disabled = true);
+      showToast(refreshScreen ? '正在保存、重新渲染并刷上墨水屏（约 15 秒）...' : '正在保存并重新渲染今日图片...', 20000);
+      try {
+        const payload = Object.assign({}, _collectTypoPayload(), {
+          rerender: true,
+          refresh_screen: !!refreshScreen,
+        });
+        const res = await fetch('/api/typography', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        if (refreshScreen && data.screen_refreshed) {
+          showToast('文字样式已保存并刷上相框！', 3500);
+        } else if (data.rerendered) {
+          showToast('文字样式已保存，今日照片已按新样式重渲', 3500);
+        } else {
+          showToast('文字样式已保存', 3000);
+        }
+        await loadTypography();
+        if (refreshScreen) {
+          await loadStatus();
+          loadServerStats();
+        }
+      } catch (e) {
+        showToast('保存文字样式失败：' + e.message, 4500);
+      } finally {
+        btns.forEach(b => b.disabled = false);
+      }
+    }
+
+    async function resetTypography() {
+      if (!confirm('确认恢复为旧版默认文字样式？')) return;
+      const btns = document.querySelectorAll('#btnTypoApply,#btnTypoSaveOnly,#btnTypoReset');
+      btns.forEach(b => b.disabled = true);
+      showToast('正在恢复默认样式并重新渲染...', 12000);
+      try {
+        const res = await fetch('/api/typography', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({reset: true, rerender: true, refresh_screen: false}),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        showToast('已恢复旧版默认样式', 3000);
+        await loadTypography();
+      } catch (e) {
+        showToast('恢复失败：' + e.message, 4500);
+      } finally {
+        btns.forEach(b => b.disabled = false);
+      }
+    }
+
     loadStatus();
     loadServerStats();
+    loadTypography();
     pollAnalyzeStatus();
   </script>
 </body>
@@ -729,6 +956,56 @@ def create_app(
     def api_upload_logs():
         res = client.upload_diagnostics(event="manual", include_logs=True)
         return jsonify(res), (200 if res.get("ok") else 502)
+
+    @app.get("/api/typography")
+    def api_typography_get():
+        try:
+            return jsonify(client.get_server_typography())
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/typography")
+    def api_typography_save():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        refresh_screen = bool(body.get("refresh_screen", False))
+        try:
+            server_res = client.save_server_typography(body)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+        screen_refreshed = False
+        refresh_error = ""
+        if refresh_screen:
+            try:
+                status = client.get_status()
+                st = status.get("state") or {}
+                cur_idx = st.get("last_index")
+                target_idx = int(cur_idx) if (st.get("last_mode") == "daily" and isinstance(cur_idx, int)) else 0
+                client.refresh(index=target_idx, force=True)
+                screen_refreshed = True
+            except Exception as exc:
+                refresh_error = str(exc)
+
+        out = dict(server_res)
+        out["screen_refreshed"] = screen_refreshed
+        if refresh_error:
+            out["refresh_error"] = refresh_error
+        return jsonify(out)
+
+    @app.get("/api/typography/preview.png")
+    def api_typography_preview():
+        params = {
+            k: str(v)
+            for k, v in request.args.items()
+            if k in ("style_preset", "weight_level", "size_preset", "caption_font", "meta_font", "date_color", "zoom", "text")
+        }
+        try:
+            png_bytes = client.fetch_server_typography_preview(params)
+            resp = Response(png_bytes, mimetype="image/png")
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 502
 
     @app.post("/api/config")
     def api_update_config():
