@@ -283,24 +283,39 @@ def run_daemon(config_path: Path = DEFAULT_CONFIG_PATH) -> None:
     )
 
     last_telemetry_monotonic = 0.0
+    last_log_monotonic = 0.0
+    last_power_state = ""
+    steady_log_interval = 600.0  # 稳态外接供电每 10 分钟打一条摘要，避免刷屏冲掉刷屏服务日志
+
     while True:
+        now_mono = time.monotonic()
         reading = read_ups_status(i2c_bus=i2c_bus, addr=i2c_addr, enabled=True)
         if reading.available:
-            logger.info(
-                "UPS: %.2fV | %.1f%% | %.1fmA | %.2fW | %s",
-                reading.bus_voltage_v,
-                reading.percent,
-                reading.current_ma,
-                reading.power_w,
-                reading.power_state,
+            state_changed = reading.power_state != last_power_state
+            should_log = (
+                state_changed
+                or reading.power_state == "discharging"
+                or last_log_monotonic == 0.0
+                or (now_mono - last_log_monotonic) >= steady_log_interval
             )
+            if should_log:
+                logger.info(
+                    "UPS: %.2fV | %.1f%% | %.1fmA | %.2fW | %s",
+                    reading.bus_voltage_v,
+                    reading.percent,
+                    reading.current_ma,
+                    reading.power_w,
+                    reading.power_state,
+                )
+                last_log_monotonic = now_mono
+            last_power_state = reading.power_state
+
             res = guard.evaluate(reading)
             if res["shutdown_triggered"] and guard.auto_shutdown:
                 break
         else:
             logger.warning("读取 INA219 失败: %s", reading.error)
 
-        now_mono = time.monotonic()
         if telemetry_enabled and (last_telemetry_monotonic == 0.0 or (now_mono - last_telemetry_monotonic) >= telemetry_interval):
             rep = upload_device_report(config_path=config_path, event="heartbeat", include_logs=True, timeout=6.0)
             if rep.get("ok"):

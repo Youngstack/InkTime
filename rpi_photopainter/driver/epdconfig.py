@@ -35,10 +35,29 @@ class PhotoPainterHardware:
     def __init__(self) -> None:
         self._initialized = False
         self._spi = None
+        self._pin_factory = None
+        self._owns_global_factory = False
         self._gpio_rst = None
         self._gpio_dc = None
         self._gpio_pwr = None
         self._gpio_busy = None
+
+    @staticmethod
+    def _create_pin_factory(gpiozero_mod):
+        """
+        为本次刷屏创建独立的 gpiozero pin_factory（Debian 12/13 下为 LGPIOFactory），
+        以便 module_exit() 时彻底调用 factory.close() -> lgpio.gpiochip_close()，
+        防止长驻进程（inktime-panel）持续占用 /dev/gpiochip0 导致定时任务报 'GPIO busy'。
+        """
+        default_creator = getattr(gpiozero_mod.Device, "_default_pin_factory", None)
+        if callable(default_creator):
+            try:
+                factory = default_creator()
+                if factory is not None:
+                    return factory, False
+            except Exception as exc:
+                logger.debug("创建独立 pin_factory 失败，回退默认 factory: %s", exc)
+        return None, True
 
     def module_init(self) -> int:
         if self._initialized:
@@ -47,22 +66,31 @@ class PhotoPainterHardware:
         import gpiozero
         import spidev
 
-        self._gpio_rst = gpiozero.LED(self.RST_PIN)
-        self._gpio_dc = gpiozero.LED(self.DC_PIN)
-        self._gpio_pwr = gpiozero.LED(self.PWR_PIN)
-        self._gpio_busy = gpiozero.Button(self.BUSY_PIN, pull_up=False)
+        try:
+            factory, uses_global = self._create_pin_factory(gpiozero)
+            self._pin_factory = factory
+            self._owns_global_factory = uses_global
 
-        # 上电使能电子纸 5V 电源通路
-        self._gpio_pwr.on()
+            kwargs = {"pin_factory": factory} if factory is not None else {}
+            self._gpio_rst = gpiozero.LED(self.RST_PIN, **kwargs)
+            self._gpio_dc = gpiozero.LED(self.DC_PIN, **kwargs)
+            self._gpio_pwr = gpiozero.LED(self.PWR_PIN, **kwargs)
+            self._gpio_busy = gpiozero.Button(self.BUSY_PIN, pull_up=False, **kwargs)
 
-        self._spi = spidev.SpiDev()
-        self._spi.open(self.SPI_BUS, self.SPI_DEVICE)
-        self._spi.max_speed_hz = self.SPI_MAX_SPEED_HZ
-        self._spi.mode = 0b00
+            # 上电使能电子纸 5V 电源通路
+            self._gpio_pwr.on()
 
-        self._initialized = True
-        logger.debug("PhotoPainter SPI/GPIO initialized (PWR=BCM%d)", self.PWR_PIN)
-        return 0
+            self._spi = spidev.SpiDev()
+            self._spi.open(self.SPI_BUS, self.SPI_DEVICE)
+            self._spi.max_speed_hz = self.SPI_MAX_SPEED_HZ
+            self._spi.mode = 0b00
+
+            self._initialized = True
+            logger.debug("PhotoPainter SPI/GPIO initialized (PWR=BCM%d)", self.PWR_PIN)
+            return 0
+        except Exception:
+            self.module_exit(cleanup=True)
+            raise
 
     def digital_write(self, pin: int, value: int) -> None:
         target = None
@@ -112,8 +140,20 @@ class PhotoPainterHardware:
             self._spi.writebytes2(view[offset : offset + chunk])
 
     def module_exit(self, cleanup: bool = True) -> None:
-        if not self._initialized:
+        has_any_resource = any(
+            x is not None
+            for x in (
+                self._spi,
+                self._gpio_rst,
+                self._gpio_dc,
+                self._gpio_pwr,
+                self._gpio_busy,
+                self._pin_factory,
+            )
+        )
+        if not self._initialized and not has_any_resource:
             return
+
         logger.debug("Closing SPI and powering down e-Paper (PWR=BCM%d -> LOW)", self.PWR_PIN)
         try:
             if self._spi is not None:
@@ -141,5 +181,27 @@ class PhotoPainterHardware:
             self._gpio_dc = None
             self._gpio_pwr = None
             self._gpio_busy = None
+
+            # 彻底关闭 pin_factory（调用 lgpio.gpiochip_close 释放 /dev/gpiochip0），
+            # 避免跨进程（inktime-panel 与 inktime-refresh.timer）互相报 'GPIO busy'
+            if self._pin_factory is not None:
+                try:
+                    self._pin_factory.close()
+                except Exception as exc:
+                    logger.debug("关闭独立 pin_factory 异常: %s", exc)
+                finally:
+                    self._pin_factory = None
+            elif self._owns_global_factory:
+                try:
+                    import gpiozero
+
+                    global_factory = getattr(gpiozero.Device, "pin_factory", None)
+                    if global_factory is not None:
+                        global_factory.close()
+                        gpiozero.Device.pin_factory = None
+                except Exception as exc:
+                    logger.debug("关闭全局 pin_factory 异常: %s", exc)
+                finally:
+                    self._owns_global_factory = False
 
         self._initialized = False

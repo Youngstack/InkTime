@@ -119,6 +119,118 @@ class TestEpdDriver(unittest.TestCase):
         self.assertEqual(rot[-1], 0x53)
         self.assertEqual(rotate_4bpp_180(rot), bytes(buf))
 
+    def test_photopainter_hardware_closes_pin_factory_on_exit(self) -> None:
+        import sys
+        import types
+        from unittest import mock
+
+        closed_factories = []
+        created_devices = []
+
+        class _DummyFactory:
+            def close(self) -> None:
+                closed_factories.append(self)
+
+        class _DummyPinDev:
+            def __init__(self, pin, **kwargs) -> None:
+                self.pin = pin
+                self.kwargs = kwargs
+                self.closed = False
+                self.value = 1
+                created_devices.append(self)
+
+            def on(self) -> None:
+                self.value = 1
+
+            def off(self) -> None:
+                self.value = 0
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake_gpiozero = types.ModuleType("gpiozero")
+        fake_gpiozero.Device = types.SimpleNamespace(
+            pin_factory=None,
+            _default_pin_factory=staticmethod(lambda: _DummyFactory()),
+        )
+        fake_gpiozero.LED = _DummyPinDev
+        fake_gpiozero.Button = _DummyPinDev
+
+        spi_closed = []
+
+        class _DummySpiDev:
+            def open(self, bus, dev) -> None:
+                pass
+
+            def close(self) -> None:
+                spi_closed.append(True)
+
+        fake_spidev = types.ModuleType("spidev")
+        fake_spidev.SpiDev = _DummySpiDev
+
+        with mock.patch.dict(sys.modules, {"gpiozero": fake_gpiozero, "spidev": fake_spidev}):
+            hw = PhotoPainterHardware()
+            self.assertEqual(hw.module_init(), 0)
+            self.assertEqual(len(created_devices), 4)
+            # 每个设备都使用了本次独立创建的 pin_factory
+            for dev in created_devices:
+                self.assertIsInstance(dev.kwargs.get("pin_factory"), _DummyFactory)
+
+            hw.module_exit(cleanup=True)
+            self.assertEqual(len(closed_factories), 1)
+            self.assertTrue(all(d.closed for d in created_devices))
+            self.assertEqual(len(spi_closed), 1)
+
+    def test_photopainter_hardware_cleans_up_on_partial_init_failure(self) -> None:
+        import sys
+        import types
+        from unittest import mock
+
+        closed_factories = []
+        created_leds = []
+
+        class _DummyFactory:
+            def close(self) -> None:
+                closed_factories.append(self)
+
+        class _DummyLED:
+            def __init__(self, pin, **kwargs) -> None:
+                self.pin = pin
+                self.closed = False
+                created_leds.append(self)
+
+            def on(self) -> None:
+                pass
+
+            def off(self) -> None:
+                pass
+
+            def close(self) -> None:
+                self.closed = True
+
+        def _failing_button(pin, **kwargs):
+            raise RuntimeError("GPIO busy")
+
+        fake_gpiozero = types.ModuleType("gpiozero")
+        fake_gpiozero.Device = types.SimpleNamespace(
+            pin_factory=None,
+            _default_pin_factory=staticmethod(lambda: _DummyFactory()),
+        )
+        fake_gpiozero.LED = _DummyLED
+        fake_gpiozero.Button = _failing_button
+
+        fake_spidev = types.ModuleType("spidev")
+        fake_spidev.SpiDev = object
+
+        with mock.patch.dict(sys.modules, {"gpiozero": fake_gpiozero, "spidev": fake_spidev}):
+            hw = PhotoPainterHardware()
+            with self.assertRaisesRegex(RuntimeError, "GPIO busy"):
+                hw.module_init()
+            # 即使中途失败，前面已申请的 3 个 LED 与 pin_factory 也必须全部释放
+            self.assertEqual(len(created_leds), 3)
+            self.assertTrue(all(d.closed for d in created_leds))
+            self.assertEqual(len(closed_factories), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

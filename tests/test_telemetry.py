@@ -82,6 +82,39 @@ class TestDeviceTelemetry(unittest.TestCase):
         self.assertTrue(res["shutdown_triggered"])
         self.assertEqual(events, ["pre_shutdown_upload", "shutdown"])
 
+    def test_scheduled_refresh_reports_error_on_exception(self) -> None:
+        from unittest import mock
+
+        from rpi_photopainter.config_store import save_client_config
+        from rpi_photopainter.inktime_client import InkTimePhotoPainterClient
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "client_config.json"
+            save_client_config(
+                {
+                    "server_url": "http://127.0.0.1:8765",
+                    "download_key": "testkey",
+                    "boot_network_wait_sec": 0,
+                    "telemetry_enabled": True,
+                    "low_battery_skip_refresh": False,
+                    "simulate": True,
+                },
+                cfg_path,
+            )
+            client = InkTimePhotoPainterClient(config_path=cfg_path, simulate_override=True)
+            reported = []
+            with mock.patch.object(client, "refresh", side_effect=RuntimeError("GPIO busy")), mock.patch.object(
+                client,
+                "upload_diagnostics",
+                side_effect=lambda **kw: reported.append(kw),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "GPIO busy"):
+                    client.scheduled_refresh(wait_network_sec=0)
+
+            self.assertEqual(len(reported), 1)
+            self.assertEqual(reported[0]["event"], "scheduled_refresh_error")
+            self.assertIn("GPIO busy", reported[0]["extra"]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

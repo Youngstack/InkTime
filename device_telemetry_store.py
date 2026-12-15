@@ -244,6 +244,7 @@ DEVICE_DASHBOARD_HTML = """<!DOCTYPE html>
     const eventNames = {
       heartbeat: '定时心跳',
       scheduled_refresh: '定时/开机刷屏',
+      scheduled_refresh_error: '⚠️ 定时刷屏失败',
       low_battery_shutdown: '⚠️ 低电量自动安全关机',
       manual: '手动上报',
     };
