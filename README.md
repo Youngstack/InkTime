@@ -4,9 +4,9 @@
 ![Display](https://img.shields.io/badge/Display-7.3%22%20E%20Ink%20Spectra%206%20(6--Color)-2f855a)
 ![Server](https://img.shields.io/badge/Server-Unraid%20NAS%20Docker-c05621)
 ![AI](https://img.shields.io/badge/VLM-Gemini%203.5%20Flash%20Lite-6b46c1)
-![Tests](https://img.shields.io/badge/Tests-29%2F29%20Passing-38a169)
+![Tests](https://img.shields.io/badge/Tests-48%2F48%20Passing-38a169)
 
-本项目基于开源项目 [dai-hongtao/InkTime](https://github.com/dai-hongtao/InkTime) 深度重构与全栈移植，将其从原版 **ESP32-S3 + 4 色墨水屏** 全面升级为 **Waveshare RPi Zero PhotoPainter（Raspberry Pi Zero 2 W + 7.3 寸 E Ink Spectra 6 六色墨水屏 + 板载 INA219 UPS + 板载 DS3231 RTC）**，并搭配 **Unraid NAS Docker 服务端 + Gemini 视觉大模型** 实现全自动每日 AI 选片、写诗、6 色渲染、手机一键切横竖屏、全库随机抽片、Web 端实时分析入库与远程运行日志诊断中心。
+本项目基于开源项目 [dai-hongtao/InkTime](https://github.com/dai-hongtao/InkTime) 深度重构与全栈移植，将其从原版 **ESP32-S3 + 4 色墨水屏** 全面升级为 **Waveshare RPi Zero PhotoPainter（Raspberry Pi Zero 2 W + 7.3 寸 E Ink Spectra 6 六色墨水屏 + 板载 INA219 UPS + 板载 DS3231 RTC）**，并搭配 **Unraid NAS Docker 服务端 + Gemini 视觉大模型** 实现全自动每日 AI 选片、写诗、6 色渲染、**中文字体渲染优化 V2（Web 实时预览）**、**Spectra 6 艺术风格重绘（孔版印刷 / 浮世绘 / 波普漫画 / AI 重绘）**、**懂天气选片**、手机一键切横竖屏、全库随机抽片、Web 端实时分析入库与远程运行日志诊断中心。
 
 > 快速导航：[Unraid Docker 服务端部署手册](./docker/README.unraid.md) ｜ [树莓派端部署与控制手册](./rpi_photopainter/README.md) ｜ [原上游 ESP32 文档归档](./legacy/README.upstream.md)
 
@@ -30,58 +30,63 @@
 
 ```text
 InkTime/
-├── README.md                      # 🌟 项目架构与移植总结首页（本文档）
-├── config-example.py              # [增强] 服务端配置模板（内置 7.3" E6 参数与 Gemini 渠道示例）
+├── README.md                      # 🌟 项目架构、功能与 PR 迭代记录首页（本文档）
+├── config-example.py              # [增强] 服务端配置模板（7.3" E6、字体 V2、艺术风格、懂天气与 Gemini 渠道）
 ├── analyze_photos.py              # [增强] 相册并发 AI 视觉分析（兼容 Gemini Markdown 代码块 JSON）
 ├── analyze_task_manager.py        # [新增] 服务端后台照片分析任务管理（单实例锁、实时进度解析与取消）
 ├── device_telemetry_store.py      # [新增] 树莓派远程运行日志/遥测存储与 Unraid /device 诊断中心
-├── render_daily_photo_73e.py      # [新增] 7.3" E6 6 色双方向渲染器 + 全库按需随机渲染引擎
-├── server.py                      # [增强] Waitress/Flask 服务（/73e 下载、全库随机、分析 API、/device 日志中心）
+├── text_renderer.py               # [新增] Spectra 6 E6 中文字体渲染 V2（5 种渲染引擎 + Typography System + Web 产品化预设）
+├── art_stylizer.py                # [新增] Spectra 6 艺术风格重绘引擎（孔版印刷/浮世绘/波普漫画本地引擎 + Gemini AI 图生图缓存）
+├── weather_curator.py             # [新增] 懂天气选片引擎（Open-Meteo 免 Key 实时天气 + 语义氛围打分 + Gemini 免费策展）
+├── render_daily_photo_73e.py      # [新增] 7.3" E6 6 色双方向渲染器（图/文分离管线 + 全库按需随机渲染）
+├── server.py                      # [增强] Waitress/Flask 服务（/73e 下载、全库随机、字体与风格实时预览、分析 API、/device 日志中心）
 ├── rpi_photopainter/              # [新增] Waveshare RPi Zero PhotoPainter 完整客户端套件
-│   ├── driver/                    #   7.3" Spectra 6 SPI 驱动（BCM 27 供电脚）+ Mock 仿真
+│   ├── driver/                    #   7.3" Spectra 6 SPI 驱动（BCM 27 供电脚，彻底释放 lgpio 句柄）+ Mock 仿真
 │   ├── hardware/                  #   INA219 UPS 守护、DS3231 RTC、系统诊断与自动日志上报
 │   ├── deploy/                    #   一键安装脚本 install_rpi.sh + systemd 服务/定时器单元
 │   ├── inktime_client.py          #   C/S 拉图客户端、低电保护、全库随机去重、横/竖屏与 180° 切换
-│   ├── web_panel.py               #   手机/局域网轻量控制面板 (:8088，含实时分析进度与日志上报)
+│   ├── web_panel.py               #   手机/局域网控制面板 (:8088，含字体/艺术风格/天气实时预览、分析进度与日志上报)
 │   └── README.md                  #   树莓派端详细部署手册
 ├── docker/                        # [新增] Unraid NAS Docker 服务端套件（Dockerfile / entrypoint / 手册）
-├── scripts/                       # [新增] 服务端每日 7.3" E6 渲染脚本 daily_render_73e.sh
-├── tests/                         # [新增] 8 套单元与全链路集成测试（29/29 全通过）
+├── scripts/                       # [新增] 每日渲染脚本 daily_render_73e.sh 与字体评测脚本 font_benchmark.py
+├── tests/                         # [新增] 全链路单元与集成测试套件（48/48 全通过）
 ├── docs/images/                   # [新增] 项目架构与宣传配图素材
 ├── data/                          # 离线中文城市坐标库
 └── legacy/                        # [归档] 原上游 ESP32 固件、PCB、4色/13.3"旧脚本与原版 README
 ```
 
 ### 核心新增与改造亮点
-- **ESP32 4 色 → 树莓派 6 色 Spectra 6**：专研 `800×480` 6 色硬件调色盘抖动 + 纯黑白锐利文字栏，4bpp **高半字节在前** 直出 `192,000 B` 显存流，零二次抖动；`< 1ms` 字节级 180° 翻转。
-- **固定竖屏 → 默认横屏 + 手机一键无感切横/竖屏**：服务端同步生成 `landscape` / `portrait` 双版本，手机打开 `:8088` 控制台一键切换方向并实时刷屏。
-- **仅限今日 5 张 → 新增「全库随机换一张」实时渲染**：服务端新增线程安全按需随机接口 `POST /static/inktime/<key>/73e/random`，客户端维护最近 50 张去重队列，切横竖屏或翻转 180° 时无缝保持当前随机照片。
-- **裸机脚本 → Unraid NAS Docker + 原生持久 Cron**：开箱即用镜像（内置 `exiftool`、中文字体、`inktime-analyze` / `inktime-render`），支持自定义中文字体挂载（已实测霞鹜文楷）与 `/boot/config/plugins/dynamix/inktime.cron` 持久化定时调度。
-- **全硬件护航**：完整接入板载 **INA219 UPS (`0x43`)**（充电/外接满电/放电三态监测 + 低电三连自动安全关机）与 **DS3231 RTC (`0x68`)**（`/sys/class/rtc/rtc0/since_epoch` 免 root 精准读时）。
+- **ESP32 4 色 → 树莓派 6 色 Spectra 6**：专研 `800×480` 6 色硬件调色盘抖动 + 独立 1-bit 多色文字图层合成，4bpp **高半字节在前** 直出 `192,000 B` 显存流，零二次抖动；`< 1ms` 字节级 180° 翻转。
+- **中文字体渲染优化 V2 + Web 实时调参**：引入 `legacy / pillow_mono / freetype_mono / supersample (2×/4×/8×) / bitmap` 5 种文字引擎，并在手机 Web 控制台提供「经典默认 / 锐利清晰 / 高精均衡 / 极简纤细 / 复古像素点阵」等浅显预设、1×/2× 像素预览与一键保存刷屏。
+- **Spectra 6 艺术风格重绘 & 懂天气选片**：把 6 色高饱和物理颜料变成艺术优势——支持零费用纯本地 **孔版印刷（Risograph）/ 浮世绘版画（Ukiyo-e + 朱红落款小印）/ 复古波普漫画** 以及可选 **Gemini 图生图永久缓存重绘**；同时结合 Open-Meteo 实时天气与照片画面描述自动挑选最应景的回忆。
+- **固定竖屏 → 默认横屏 + 手机一键切横/竖屏 + 全库随机抽片**：服务端同步生成 `landscape` / `portrait` 双版本；新增线程安全全库按需随机接口与 50 张去重队列，切横竖屏或翻转 180° 无缝保持当前画面。
+- **Unraid NAS Docker + 远程诊断中心**：开箱即用镜像（内置 `exiftool`、`libfreetype6`、中文字体、Waitress 生产 WSGI），配合树莓派定时日志脱敏上报与 Unraid `/device` 远程诊断中心，离线也能回溯电量、WiFi、欠压与刷屏故障。
 
 ---
 
 ## 三、系统整体架构（C/S 分离模式）
 
-重计算（相册扫描、EXIF 解析、Gemini 视觉评分与配文、6 色抖动渲染）全部交给 **Unraid NAS**，**RPi Zero 2 W** 只负责轻量拉图、SPI 直驱上屏、Web 遥控与 UPS/RTC 硬件守护：
+重计算（相册扫描、EXIF 解析、Gemini 视觉评分与配文、懂天气选片、艺术风格重绘、6 色抖动与高清中文字体渲染）全部交给 **Unraid NAS**，**RPi Zero 2 W** 只负责轻量拉图、SPI 直驱上屏、Web 遥控、UPS/RTC 硬件守护与运行日志上报：
 
 ```mermaid
 flowchart TB
   subgraph NAS["Unraid NAS · Docker 服务端 (:8765)"]
     A["本地相册只读挂载 (/photos)"] --> B["analyze_photos.py<br/>EXIF/中文城市库 + Gemini 3.5 Flash Lite"]
-    B --> C["SQLite 数据库 (/data/photos.db)<br/>回忆分 · 美观分 · 文艺短文案"]
+    B --> C["SQLite 数据库 (/data/photos.db)<br/>回忆分 · 美观分 · 画面描述 · 文艺短文案"]
+    W["weather_curator.py<br/>Open-Meteo 实时天气 + 语义/AI 选片"] --> D
+    ART["art_stylizer.py + text_renderer.py<br/>孔版画/浮世绘/AI 重绘 + 1-bit 超清中文字体"] --> D
     C --> D["render_daily_photo_73e.py<br/>今日双方向批量渲染 + 全库按需随机渲染"]
-    D --> E["Flask 分发服务 (server.py)<br/>/73e/meta.json · /73e/random · /sim 6色仿真"]
-    CRON["Unraid 原生定时任务<br/>dynamix/inktime.cron · 每日 05:00"] -.-> B
+    D --> E["Waitress / Flask 服务 (server.py)<br/>/73e 下载 · 实时预览 · 分析进度 · /device 日志中心"]
+    CRON["Unraid 原生定时任务<br/>05:00 离线渲染 · 22:00 错峰分析"] -.-> B
     CRON -.-> D
   end
 
-  E -- "LAN HTTP · DOWNLOAD_KEY 鉴权<br/>192,000 B 4bpp 显存直传 + SHA-256 去重" --> F
+  E -- "LAN HTTP · DOWNLOAD_KEY 鉴权<br/>192,000 B 4bpp 显存直传 + 心跳/日志上报" --> F
 
   subgraph RPI["Waveshare RPi Zero PhotoPainter · 客户端"]
-    F["inktime_client.py<br/>flock 锁 · 离线缓存 · 随机50张去重 · 180° &lt;1ms翻转"] --> G["driver/epd7in3e.py<br/>SPI 直驱 · BCM 27 供电 · 自动休眠断电"]
-    H["web_panel.py (:8088)<br/>全库随机 / 一键切横竖屏 / 换下一张 / 180° / 清屏"] --> F
-    I["hardware/ups_ina219.py<br/>I2C 0x43 三态电源监测 · 低电三连安全关机"] --> H
+    F["inktime_client.py<br/>flock 锁 · 离线缓存 · 随机50张去重 · 180° &lt;1ms翻转"] --> G["driver/epd7in3e.py<br/>SPI 直驱 · BCM 27 供电 · 退出即释放 lgpio"]
+    H["web_panel.py (:8088)<br/>艺术风格 & 天气预览 / 字体预览 / 遥控 / 分析进度"] --> F
+    I["hardware/ups_ina219.py<br/>I2C 0x43 三态监测 · 低电安全关机 · 定时上报"] --> H
     J["hardware/rtc_ds3231.py<br/>I2C 0x68 内核 sysfs 免 root 精准读时"] --> H
   end
 ```
@@ -93,12 +98,12 @@ flowchart TB
 | 维度 | 规格 / 实现细节 |
 | :--- | :--- |
 | **显示屏幕** | 7.3 寸 E Ink Spectra 6（`800×480`），6 色硬件索引 `{0:黑, 1:白, 2:黄, 3:红, 5:蓝, 6:绿}` |
-| **显存与抖动** | 照片区 Pillow C 加速 Floyd-Steinberg 6 色抖动 + 底栏纯黑白无噪点文字；4bpp 高半字节在前 `(hw0 << 4) \| hw1`，单帧 `192,000 B` |
+| **图/文分离管线** | 照片层执行校准六色 Floyd-Steinberg 抖动；文字层在原生分辨率上渲染 1-bit 掩码后直接合成 E6 原生色索引，合成后绝不再缩放或抖动；4bpp 高半字节在前 `(hw0 << 4) \| hw1`，单帧 `192,000 B` |
+| **字体渲染 V2** | 支持 `legacy / pillow_mono / freetype_mono / supersample (2×/4×/8×) / bitmap` 五引擎与多角色 Typography System；Web 端提供 1×/2× 像素预览，配置持久化在 `/data/typography_settings.json` |
+| **艺术重绘 & 懂天气** | 本地纯 Pillow 极速引擎（孔版印刷 Risograph / 浮世绘版画 / 波普漫画）+ 可选 Gemini 图生图永久缓存与限额兜底；Open-Meteo 免 Key 天气 + 本地语义/Gemini 免费策展，配置持久化在 `/data/creative_settings.json` |
 | **方向与旋转** | 默认横屏 `800×480`，服务端同步输出横/竖两版；手机 Web 面板一键切换；180° 翻转采用字节逆序 + 半字节交换，耗时 `< 1ms` |
-| **选片模式** | ① 每日定时「历史上的今天」高分精选；② 随时点击「全库随机换一张」按需实时渲染（自动避开最近 50 张） |
-| **AI 视觉策展** | Google AI Studio OpenAI 兼容接口（`gemini-3.5-flash-lite`），输出回忆分、美观分与克制文艺短句；支持自定义字体（实测「霞鹜文楷」） |
-| **硬件守护** | 板载 INA219 (`0x43`) 电量计（`charging / external_full / discharging` 三态 + 低电三连自动安全关机）；DS3231 (`0x68`) 内核 `dtoverlay` + sysfs 免 root 读时 |
-| **质量保障** | 6 套自动化单元与全链路集成测试，**18/18 全部通过**（`python3 -m unittest discover -s tests -v`） |
+| **硬件守护与诊断** | 板载 INA219 (`0x43`) 电量计（`charging / external_full / discharging` 三态 + 低电保护关机）；DS3231 (`0x68`) 内核 sysfs 免 root 读时；每 15 分钟脱敏上报日志至 Unraid `/device` 诊断中心 |
+| **质量保障** | 覆盖渲染、驱动、客户端、服务端、遥测、字体 V2、艺术风格与懂天气的全链路自动化测试，**48/48 全部通过**（`python3 -m unittest discover -s tests -v`） |
 
 ---
 
@@ -127,24 +132,30 @@ cd ~/InkTime
 chmod +x rpi_photopainter/deploy/install_rpi.sh
 ./rpi_photopainter/deploy/install_rpi.sh
 ```
-部署完成后在手机或电脑浏览器打开 `http://<树莓派IP>:8088/` 即可进行**全库随机换图、一键切横/竖屏、180° 倒置翻转、查看电量与 RTC 时钟**。
+部署完成后在手机或电脑浏览器打开 `http://<树莓派IP>:8088/` 即可进行**艺术风格与天气选片预览、字体清晰度实时调节、全库随机换图、一键切横/竖屏、180° 倒置翻转、手动触发新照片 AI 分析与查看电量/RTC 状态**。
 
 ---
 
-## 六、开发里程碑（PR 迭代记录）
+## 六、开发里程碑与 PR 变更记录（#1 ~ #14）
 
-| PR | 核心交付内容 | 验证状态 |
-| :---: | :--- | :---: |
-| **PR #1** | 6 阶段完整移植：7.3" E6 渲染器、Flask `/73e` 路由与 6 色仿真器、PhotoPainter 专用 SPI 驱动、C/S 客户端、INA219 UPS & DS3231 RTC、手机 Web 控制台、一键部署脚本与 6 套自动化测试 | 已合入 & 真机验证 |
-| **PR #2** | 树莓派真机联调修复：`/sys/class/rtc/rtc0/since_epoch` 免 root 读 RTC；补全 UPS `external_full` 三态；Debian 13 补齐 `util-linux-extra` | 已合入 & 真机验证 |
-| **PR #3** | Unraid Docker 套件与 Gemini 兼容：新增 `docker/` 容器化方案，修复 `analyze_photos.py` 兼容 Gemini Markdown 代码块 JSON | 已合入 & 真机验证 |
-| **PR #4** | Unraid 实测手册沉淀：补齐 `gemini-3.5-flash-lite`、原生 `docker run` + 代理、自定义字体与 `dynamix/*.cron` 持久化定时任务 | 已合入 |
-| **PR #5** | 项目视觉与总结沉淀：补充 5 张 3:4 架构/亮点/避坑配图与小红书发布素材 | 已合入 |
-| **PR #6** | 全库随机抽片升级：服务端新增按需全库随机 6 色渲染接口、客户端 50 张去重队列与横竖屏无缝保持、Web 面板「全库随机换一张」主按钮 | 已合入 & 真机验证 |
-| **PR #7** | 仓库结构重构与新首页 README：原上游 ESP32/旧屏脚本归档至 `legacy/`，项目总结与 5 张配图升级为根目录首页 | 已合入 |
-| **PR #8** | Web 端手动照片分析与实时进度：新增后台分析管理器、进度条/ETA/AI 文案实时展示，以及 Unraid 离线渲染解耦 Cron | 已合入 & 真机验证 |
-| **PR #9** | 全栈稳定性深度优化：跨相册高分混选、Waitress 生产 WSGI + Docker HEALTHCHECK、UPS 低电免密关机与防欠压重启保护、WiFi 禁用省电、Web 硬件/网络/欠压诊断与口令遮罩 | 已合入 & 测试通过 |
-| **PR #10** | 树莓派运行日志自动上报与 Unraid `/device` 诊断中心：每 15 分钟心跳 + 定时刷屏后 + 低电关机前最后一次日志脱敏上报，树莓派离线后也能在 Unraid 一眼回溯电量/WiFi 轨迹与服务日志（**29/29 测试通过**） | 已合入 & 测试通过 |
+> 下表完整记录本仓库自 Fork 移植以来的每一个 PR，重点标明 **新增了什么功能** 以及 **解决了什么实际问题**。
+
+| PR | 标题 | 新增功能 / 解决的问题 | 状态 |
+| :---: | :--- | :--- | :---: |
+| **[#1](https://github.com/Youngstack/InkTime/pull/1)** | 移植 InkTime 至 Waveshare RPi Zero PhotoPainter (7.3" E6) | **新增**：完成 6 阶段全栈移植——7.3" E6 六色双方向渲染器（`800×480` 横屏 / `480×800` 竖屏、4bpp 高半字节在前、`<1ms` 180° 翻转）、Flask `/73e` 分发与 6 色仿真器、PhotoPainter 专用 SPI 驱动（`BCM 27` 供电）、C/S 客户端、INA219 UPS & DS3231 RTC 接入、手机 Web 控制台、一键安装脚本与 6 套自动化测试。<br/>**解决**：原版仅支持 ESP32-S3 + 4 色竖屏且官方驱动存在 `BCM 18/27` 供电脚差异与 `digital_read` Bug 的问题。 | 已合入 |
+| **[#2](https://github.com/Youngstack/InkTime/pull/2)** | 免 root 读取 DS3231 sysfs 并优化 INA219 外接供电状态 | **新增**：优先通过 `/sys/class/rtc/rtc0/since_epoch` 免 root 读取 DS3231 时间；UPS 状态细分为 `charging / external_full / discharging` 三态；Debian 13 安装脚本补齐 `util-linux-extra`。<br/>**解决**：开启内核 `i2c-rtc` 后非 root 直读 I2C 报 `Device or resource busy`、Debian 13 缺少 `hwclock`，以及外接满电微电流误判为“电池放电”的问题。 | 已合入 |
+| **[#3](https://github.com/Youngstack/InkTime/pull/3)** | Unraid Docker 部署套件与 Gemini JSON 兼容 | **新增**：`docker/` 完整 Unraid Docker 部署套件（内置 `exiftool`、中文字体、`inktime-analyze` / `inktime-render` 快捷命令与首次启动自动生成 `config.py`）。<br/>**解决**：Unraid 宿主机部署繁琐，以及新版 Gemini 模型返回 Markdown 代码块包裹 JSON 导致 `analyze_photos.py` 解析失败的问题。 | 已合入 |
+| **[#4](https://github.com/Youngstack/InkTime/pull/4)** | 实测验证后的 Unraid 部署、自定义字体与原生 Cron 指南 | **新增**：沉淀完整的 Unraid 原生 `docker build/run` + 局域网代理、自定义中文字体挂载（霞鹜文楷）与 `/boot/config/plugins/dynamix/inktime.cron` 持久化定时任务手册。<br/>**解决**：精简版 Unraid 无 `docker compose` 以及普通目录 `.cron` 重启后丢失的问题。 | 已合入 |
+| **[#5](https://github.com/Youngstack/InkTime/pull/5)** | RPi Zero PhotoPainter 移植项目总结文档与配图 | **新增**：整理完整架构文档、5 张 3:4 视觉卡片与小红书发布素材包。 | 已合入 |
+| **[#6](https://github.com/Youngstack/InkTime/pull/6)** | 全库随机抽片实时渲染与 Web 面板一键随机按钮 | **新增**：服务端线程安全按需随机接口 `POST /static/inktime/<key>/73e/random`、客户端最近 50 张去重队列、Web 面板「全库随机换一张」主按钮。<br/>**解决**：连续点击换图只在当天 5 张候选里循环重复、无法随机浏览整个相册库，以及切横竖屏/180° 翻转丢失当前随机图的问题。 | 已合入 |
+| **[#7](https://github.com/Youngstack/InkTime/pull/7)** | 仓库目录结构重构与根目录首页 README 升级 | **新增**：将原上游 ESP32 固件、PCB 与旧屏脚本归档至 `legacy/`，将 PhotoPainter 架构总结升级为仓库首页 README。<br/>**解决**：仓库根目录新旧文件混杂、核心改造点不够直观的问题。 | 已合入 |
+| **[#8](https://github.com/Youngstack/InkTime/pull/8)** | Web 端手动触发照片分析、实时进度展示与 Cron 解耦 | **新增**：`analyze_task_manager.py` 后台分析任务管理器（单实例锁、进度条、ETA、最新文案实时回显与取消）；Web 端「上传新照片后一键分析入库」卡片；Unraid Cron 拆分为凌晨 5 点纯离线渲染 + 晚间 22 点错峰分析。<br/>**解决**：夜间代理电脑关机时 `&&` 串联分析失败连带导致凌晨 5 点停更，以及新增照片必须 SSH 手动敲命令分析的问题。 | 已合入 |
+| **[#9](https://github.com/Youngstack/InkTime/pull/9)** | 服务端、树莓派客户端与 Web 管理页面全栈深度优化 | **新增**：跨拍摄日期/相册高分混选策略（`diverse`）、Waitress 多线程生产 WSGI + Docker `HEALTHCHECK`、定时刷屏低电保护（≤20% 跳过）与联网等待、UPS 免密关机 sudoers 配置、WiFi 禁用省电模式、Web 硬件/网络/欠压诊断与口令遮罩。<br/>**解决**：相册日期稀疏时连续多天停在同一组老照片、Flask 开发服务器并发薄弱、树莓派 WiFi 省电假死失联、低电刷屏触发欠压重启以及配置页明文暴露口令等问题。 | 已合入 |
+| **[#10](https://github.com/Youngstack/InkTime/pull/10)** | 树莓派运行日志自动上报与 Unraid `/device` 远程诊断中心 | **新增**：`device_telemetry_store.py` 遥测日志存储、Unraid `/device` 可视化诊断中心、树莓派每 15 分钟心跳 + 定时刷屏后 + 低电关机前最后一次脱敏日志上报，以及 Web 端「立即上报日志」按钮。<br/>**解决**：树莓派一旦掉线或关机就无法 SSH 排查死因的排障黑盒问题。 | 已合入 |
+| **[#11](https://github.com/Youngstack/InkTime/pull/11)** | 释放 `gpiozero/lgpio` 句柄修复定时刷屏 `GPIO busy` + 优化日志保留 | **新增**：按次创建独立 `LGPIOFactory` 并在刷屏结束时显式 `factory.close()`；`scheduled_refresh()` 增加 `finally` 异常自动上报；UPS 稳态日志降频至 10 分钟并专门保留 20 行 `inktime-refresh.service` 日志。<br/>**解决**：Debian 13 下 `inktime-panel.service` 长期持有 `/dev/gpiochip0` 句柄导致凌晨定时刷屏 `inktime-refresh.service` 报 `'GPIO busy'` 失败，以及频繁 UPS 日志把刷屏报错刷出窗口的问题（实机验证次日凌晨已自动正常刷新）。 | 已合入 |
+| **[#12](https://github.com/Youngstack/InkTime/pull/12)** | Spectra 6 E6 中文字体渲染优化 V2（5 渲染引擎 / Typography System / Benchmark） | **新增**：`text_renderer.py` 独立 1-bit 文字图层合成管线（`legacy / pillow_mono / freetype_mono / supersample / bitmap` 5 种模式，支持 `FT_LOAD_TARGET_MONO` Hinting、逐字回退与点阵整数倍约束）、可配置 Typography System 及 `scripts/font_benchmark.py` 自动化评测工具。<br/>**解决**：128 PPI 无原生灰阶 E6 墨水屏下中文笔画锯齿明显、笔画粗细不均与断笔发虚的问题，同时完整保留 `legacy` 基线支持回退。 | 已合入 |
+| **[#13](https://github.com/Youngstack/InkTime/pull/13)** | 产品化字体与文字样式配置页面（实时 E6 像素预览 + 一键保存刷屏） | **新增**：将字体引擎参数产品化为「经典默认 / 锐利清晰 / 高精均衡 / 极简纤细 / 复古像素点阵」等浅显中文选项，支持 1×/2× 实时 E6 像素预览、笔画深浅/字号/日期颜色/字体自由组合与「保存并刷上相框」，配置持久化至 `/data/typography_settings.json` 免重启生效。<br/>**解决**：手动改 `config.py` 参数过于工程化、调一次字体效果要反复改配置重启容器的门槛问题。 | 已合入 |
+| **[#14](https://github.com/Youngstack/InkTime/pull/14)** | Spectra 6 艺术风格重绘（孔版画 / 浮世绘 / AI）与懂天气选片 | **新增**：`art_stylizer.py`（纯 Pillow 零依赖免费本地 **孔版印刷 Risograph / 浮世绘版画 + 朱红方印 / 复古波普漫画** + 可选 Gemini 图生图永久缓存与限额降级）、`weather_curator.py`（Open-Meteo 免 Key 实时天气 + 画面语义打分 + 可选 Gemini 免费 AI 策展 + 可选底部天气标签），并在 Web 控制台新增所见即所得实时预览与「测天气」卡片（**48/48 测试通过**）。<br/>**解决**：传统照片在 6 色屏上易显抖动颗粒、未充分利用 `photos.db` 中已存的详细画面描述与季节语义，以及缺乏与当日窗外天气呼应感的问题。 | 待合入 |
 
 ---
 
@@ -153,8 +164,10 @@ chmod +x rpi_photopainter/deploy/install_rpi.sh
 1. **PhotoPainter 供电引脚与官方驱动隐藏 Bug**：PhotoPainter PCB 供电脚为 `BCM 27`（非普通微雪 HAT 的 `BCM 18`），且原厂参考驱动 `digital_read` 存在错误 → 重写干净驱动，使用上下文管理器确保刷屏后自动休眠断电。
 2. **6 色显存字节序与原项目相反**：7.3" E6 要求 4bpp 高半字节在前 `(p0 << 4) | p1`，与原版 13.3" 相反 → 按字节级重构打包与 `< 1ms` 180° 翻转算法并通过单测锁定。
 3. **Debian 13 (Trixie) 读取 DS3231 报 Busy**：开启内核 `dtoverlay=i2c-rtc,ds3231` 后非 root 直读 I2C 报 `[Errno 16] Device or resource busy`，且 Trixie 默认无 `hwclock` → 优先免 root 读取 `/sys/class/rtc/rtc0/since_epoch`，安装脚本补装 `util-linux-extra`。
-4. **Gemini 模型迭代与 JSON 代码围栏**：`gemini-2.5-flash` 返回 404，新模型偶发用 Markdown 代码块包裹 JSON → 切换 `gemini-3.5-flash-lite` 并剥离围栏，单张实测耗时约 8 秒。
-5. **Unraid 无 Compose 且定时任务重启失效**：精简 Unraid 未带 `docker compose`，非官方目录 `.cron` 重启后不会加载 → 采用原生 `docker build`/`docker run` + 写入 `/boot/config/plugins/dynamix/inktime.cron` 并执行 `update_cron` 持久化。
+4. **Debian 13 下 `gpiozero` 跨进程 `'GPIO busy'`**：长驻 Web 面板刷过一次屏后，默认全局 `LGPIOFactory` 仍持有 `/dev/gpiochip0`，导致次日凌晨定时任务 `inktime-refresh.service` 报 `'GPIO busy'` → 改为按次创建 `LGPIOFactory` 并在退出时 `factory.close()` 彻底释放内核句柄。
+5. **128 PPI 1-bit 墨水屏中文锯齿**：普通抗锯齿渲染经高阈值（`165`）二值化后易产生锯齿与断笔 → 构建图/文独立合成管线 + FreeType 单色 Hinting / 超采样 / 点阵多引擎，并产品化到 Web 端支持 1×/2× 实时预览微调。
+6. **Gemini 模型迭代与 JSON 代码围栏**：`gemini-2.5-flash` 返回 404，新模型偶发用 Markdown 代码块包裹 JSON → 切换 `gemini-3.5-flash-lite` 并剥离围栏，单张实测耗时约 8 秒。
+7. **Unraid 无 Compose 且定时任务重启失效**：精简 Unraid 未带 `docker compose`，非官方目录 `.cron` 重启后不会加载 → 采用原生 `docker build`/`docker run` + 写入 `/boot/config/plugins/dynamix/inktime.cron` 并执行 `update_cron` 持久化，且 Docker 构建需同时传入大小写代理变量（`apt-get` 仅识别小写 `http_proxy`）。
 
 ---
 
