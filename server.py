@@ -2562,6 +2562,297 @@ def webui_typography_preview():
     return _handle_typography_preview()
 
 
+# ========== 创意玩法：艺术重绘风格 & 懂天气选片 API ==========
+
+def _get_creative_settings_file() -> Path:
+    return BIN_OUTPUT_DIR.parent / "creative_settings.json"
+
+
+def _get_art_cache_dir() -> Path:
+    return BIN_OUTPUT_DIR.parent / "art_cache"
+
+
+def _get_weather_cache_file() -> Path:
+    return BIN_OUTPUT_DIR.parent / "weather_cache.json"
+
+
+def _read_latest_creative_meta() -> dict:
+    meta_path = BIN_OUTPUT_DIR / "73e" / "meta.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        doc = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            return doc.get("creative") if isinstance(doc.get("creative"), dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def _handle_creative_get():
+    from art_stylizer import (
+        DEFAULT_CREATIVE_SETTINGS,
+        UI_ART_ENGINES,
+        UI_ART_INTENSITIES,
+        UI_ART_STYLES,
+        UI_WEATHER_MODES,
+        get_art_cache_stats,
+        load_creative_settings,
+    )
+    from weather_curator import fetch_weather_snapshot
+
+    settings_file = _get_creative_settings_file()
+    saved = load_creative_settings(settings_file)
+    current = saved if saved is not None else dict(DEFAULT_CREATIVE_SETTINGS)
+
+    weather_snap = None
+    if current.get("weather_enabled") or str(request.args.get("with_weather", "")).strip() == "1":
+        weather_snap = fetch_weather_snapshot(
+            city=str(current.get("weather_city") or "上海"),
+            cache_path=_get_weather_cache_file(),
+            timeout=5.0,
+        )
+
+    return jsonify(
+        {
+            "ok": True,
+            "customized": saved is not None,
+            "settings": current,
+            "art_styles": list(UI_ART_STYLES),
+            "art_engines": list(UI_ART_ENGINES),
+            "art_intensities": list(UI_ART_INTENSITIES),
+            "weather_modes": list(UI_WEATHER_MODES),
+            "art_cache": get_art_cache_stats(_get_art_cache_dir()),
+            "weather": weather_snap,
+            "latest_creative": _read_latest_creative_meta(),
+        }
+    )
+
+
+def _handle_creative_save():
+    from art_stylizer import (
+        DEFAULT_CREATIVE_SETTINGS,
+        save_creative_settings,
+    )
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
+
+    settings_file = _get_creative_settings_file()
+    reset = bool(body.get("reset", False))
+    rerender = bool(body.get("rerender", True))
+
+    if reset:
+        try:
+            settings_file.unlink(missing_ok=True)
+        except Exception:
+            pass
+        saved = dict(DEFAULT_CREATIVE_SETTINGS)
+    else:
+        saved = save_creative_settings(settings_file, body)
+
+    rerendered = False
+    rerender_error = ""
+    creative_result: dict = {}
+    if rerender and DB_PATH.exists():
+        try:
+            meta = rdp73e.render_daily_batch(
+                db_path=DB_PATH,
+                output_root=BIN_OUTPUT_DIR,
+                creative_settings=saved,
+            )
+            rerendered = True
+            creative_result = meta.get("creative") if isinstance(meta.get("creative"), dict) else {}
+        except Exception as exc:
+            rerender_error = str(exc)
+
+    return jsonify(
+        {
+            "ok": True,
+            "reset": reset,
+            "settings": saved,
+            "rerendered": rerendered,
+            "rerender_error": rerender_error,
+            "creative_result": creative_result,
+        }
+    )
+
+
+def _handle_creative_weather():
+    from art_stylizer import DEFAULT_CREATIVE_SETTINGS, load_creative_settings
+    from weather_curator import fetch_weather_snapshot
+
+    saved = load_creative_settings(_get_creative_settings_file()) or dict(DEFAULT_CREATIVE_SETTINGS)
+    city = str(request.args.get("city") or saved.get("weather_city") or "上海").strip()
+    force = str(request.args.get("force", "1")).strip() in ("1", "true", "yes")
+    snap = fetch_weather_snapshot(
+        city=city,
+        cache_path=_get_weather_cache_file(),
+        force_refresh=force,
+        timeout=8.0,
+    )
+    if snap is None:
+        return jsonify({"ok": False, "error": f"未能获取「{city}」天气，请检查城市名或网络连接"}), 502
+    return jsonify({"ok": True, "weather": snap})
+
+
+def _pick_preview_photo_item() -> dict | None:
+    if not DB_PATH.exists():
+        return None
+    try:
+        items = rdp73e.load_library_rows(DB_PATH)
+    except Exception:
+        return None
+    if not items:
+        return None
+
+    # 优先使用当前正在展示的 photo_0
+    meta_path = BIN_OUTPUT_DIR / "73e" / "meta.json"
+    if meta_path.is_file():
+        try:
+            doc = json.loads(meta_path.read_text(encoding="utf-8"))
+            photos = doc.get("photos") or []
+            if photos and isinstance(photos[0], dict):
+                pid = str(photos[0].get("photo_id") or "")
+                if pid:
+                    for it in items:
+                        if it.get("photo_id") == pid:
+                            return it
+        except Exception:
+            pass
+    return items[0]
+
+
+def _handle_creative_preview():
+    from PIL import Image, ImageDraw
+    from art_stylizer import (
+        apply_local_art_style,
+        load_creative_settings,
+        normalize_creative_settings,
+    )
+    from weather_curator import fetch_weather_snapshot
+
+    rc = rdp73e.get_runtime_config()
+    base_settings = load_creative_settings(_get_creative_settings_file()) or {}
+    merged = dict(base_settings)
+    for k in ("art_style", "art_engine", "art_intensity", "weather_city"):
+        if k in request.args and str(request.args.get(k, "")).strip() != "":
+            merged[k] = str(request.args.get(k, "")).strip()
+    for bk in ("art_ukiyoe_seal", "weather_enabled", "weather_show_badge"):
+        if bk in request.args:
+            merged[bk] = str(request.args.get(bk, "")).strip().lower() in ("1", "true", "yes", "on")
+
+    clean = normalize_creative_settings(merged)
+    weather_badge = ""
+    if clean.get("weather_enabled") and clean.get("weather_show_badge"):
+        snap = fetch_weather_snapshot(
+            city=str(clean.get("weather_city") or "上海"),
+            cache_path=_get_weather_cache_file(),
+            timeout=3.0,
+        )
+        if snap:
+            weather_badge = str(snap.get("badge") or "")
+
+    item = _pick_preview_photo_item()
+    if item is not None:
+        indexed_img = rdp73e.render_e6_indexed(
+            item,
+            orientation="landscape",
+            palette_mode=rc["palette_mode"],
+            font_path=rc["font_path"],
+            saturation=rc["saturation"],
+            contrast=rc["contrast"],
+            sharpness=rc["sharpness"],
+            crop_mode=rc["crop_mode"],
+            text_threshold=rc["text_threshold"],
+            text_mode=rc["text_render_mode"],
+            supersample_scale=rc["text_supersample_scale"],
+            typography=rc["typography"] if rc.get("ui_typography_active") else None,
+            creative_settings=clean,
+            art_cache_dir=_get_art_cache_dir(),
+            allow_ai_call=False,
+            weather_badge=weather_badge,
+        )
+        preview_rgb = rdp73e.indexed_to_preview_rgb(indexed_img, palette_mode=rc["palette_mode"])
+    else:
+        # 尚无照片入库时生成示意风景预览图，避免空白报错
+        demo = Image.new("RGB", (rdp73e.EPD_WIDTH, 396), (132, 184, 232))
+        d = ImageDraw.Draw(demo)
+        d.ellipse([590, 42, 690, 142], fill=(242, 198, 62))
+        d.polygon([(0, 396), (260, 155), (540, 396)], fill=(48, 128, 76))
+        d.polygon([(310, 396), (590, 180), (800, 396)], fill=(38, 86, 158))
+        d.rectangle([160, 270, 290, 396], fill=(214, 58, 42))
+        styled = apply_local_art_style(
+            demo,
+            style=clean["art_style"],
+            intensity=clean["art_intensity"],
+            ukiyoe_seal=bool(clean["art_ukiyoe_seal"]),
+        )
+        pal_img = rdp73e._build_palette_image(rc["palette_mode"])
+        idx = styled.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
+        preview_rgb = rdp73e.indexed_to_preview_rgb(idx, palette_mode=rc["palette_mode"])
+
+    bio = BytesIO()
+    preview_rgb.save(bio, format="PNG")
+    bio.seek(0)
+    resp = send_file(bio, mimetype="image/png", as_attachment=False)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.get("/static/inktime/<key>/73e/creative")
+def rpi_73e_creative_get(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_creative_get()
+
+
+@app.post("/static/inktime/<key>/73e/creative")
+def rpi_73e_creative_save(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_creative_save()
+
+
+@app.get("/static/inktime/<key>/73e/creative/preview.png")
+def rpi_73e_creative_preview(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_creative_preview()
+
+
+@app.get("/static/inktime/<key>/73e/creative/weather")
+def rpi_73e_creative_weather(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_creative_weather()
+
+
+@app.get("/api/creative")
+def webui_creative_get():
+    _require_webui_enabled()
+    return _handle_creative_get()
+
+
+@app.post("/api/creative")
+def webui_creative_save():
+    _require_webui_enabled()
+    return _handle_creative_save()
+
+
+@app.get("/api/creative/preview.png")
+def webui_creative_preview():
+    _require_webui_enabled()
+    return _handle_creative_preview()
+
+
+@app.get("/api/creative/weather")
+def webui_creative_weather():
+    _require_webui_enabled()
+    return _handle_creative_weather()
+
+
 @app.get("/files/")
 @app.get("/files/<path:subpath>")
 def browse(subpath: str = ""):

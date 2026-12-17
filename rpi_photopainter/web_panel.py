@@ -187,6 +187,79 @@ PANEL_HTML = """<!DOCTYPE html>
       </div>
     </div>
 
+    <div class="card" id="creativeCard">
+      <div class="card-head">
+        <div class="card-title">艺术风格重绘 &amp; 懂天气选片（实时预览）</div>
+        <span class="chip" id="creativeChip">加载中...</span>
+      </div>
+      <div class="preview-box" style="margin-bottom:10px; min-height:140px;">
+        <img id="creativePreviewImg" alt="艺术风格与天气效果预览" style="image-rendering:pixelated;" onerror="this.style.display='none';" />
+      </div>
+      <div class="meta-sub" id="creativePreviewHint" style="margin:-4px 0 12px;">切换下方风格即刻预览 6 色墨水屏真实效果（预览走本地零费用）</div>
+
+      <div class="typo-grid">
+        <div class="form-row">
+          <label>画面艺术风格</label>
+          <select id="creativeStyle" onchange="onCreativeChange(true)"></select>
+        </div>
+        <div class="form-row" id="creativeIntensityRow">
+          <label>风格浓郁度</label>
+          <select id="creativeIntensity" onchange="onCreativeChange(true)"></select>
+        </div>
+        <div class="form-row" id="creativeEngineRow">
+          <label>重绘引擎</label>
+          <select id="creativeEngine" onchange="onCreativeChange(false)"></select>
+        </div>
+        <div class="form-row" id="creativeAiLimitRow" style="display:none;">
+          <label>每日 AI 重绘上限（防误刷）</label>
+          <select id="creativeAiLimit">
+            <option value="1">每天最多 1 张</option>
+            <option value="2" selected>每天最多 2 张（推荐）</option>
+            <option value="4">每天最多 4 张</option>
+            <option value="6">每天最多 6 张</option>
+          </select>
+        </div>
+      </div>
+      <div class="analyze-opts" id="creativeSealRow" style="margin:0 0 8px; display:none;">
+        <label><input type="checkbox" id="chkUkiyoeSeal" checked onchange="onCreativeChange(true)" /> 浮世绘右下角加盖朱红落款小印</label>
+      </div>
+      <div class="typo-desc" id="creativeArtDesc"></div>
+
+      <div style="border-top:1px solid var(--line); margin:12px 0; padding-top:12px;">
+        <div class="analyze-opts" style="margin:0 0 10px;">
+          <label style="color:var(--text); font-weight:600;">
+            <input type="checkbox" id="chkWeatherEnabled" onchange="onCreativeChange(true)" /> 开启「懂天气选片」
+          </label>
+          <span id="weatherLiveBadge" style="font-size:12px; color:var(--ok);"></span>
+        </div>
+        <div id="weatherConfigBox" style="display:none;">
+          <div class="typo-grid">
+            <div class="form-row">
+              <label>所在城市（免费免 Key 实时天气）</label>
+              <div class="input-group">
+                <input id="creativeWeatherCity" placeholder="例如：上海 / 北京 / 深圳" />
+                <button type="button" id="btnTestWeather" onclick="probeWeather()">测天气</button>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>选片策展方式</label>
+              <select id="creativeWeatherMode"></select>
+            </div>
+          </div>
+          <div class="analyze-opts" style="margin:0 0 8px;">
+            <label><input type="checkbox" id="chkWeatherBadge" checked onchange="onCreativeChange(true)" /> 在相框底部日期旁附带今日天气（如 2025.3.22 · 上海 小雨 11°C）</label>
+          </div>
+          <div class="typo-desc" id="weatherSummaryDesc"></div>
+        </div>
+      </div>
+
+      <div class="btn-row-3">
+        <button class="primary" id="btnCreativeApply" onclick="saveCreative(true)">保存并刷上相框</button>
+        <button id="btnCreativeSaveOnly" onclick="saveCreative(false)">仅保存配置</button>
+        <button id="btnCreativeReset" onclick="resetCreative()">恢复原图默认</button>
+      </div>
+    </div>
+
     <div class="card" id="typoCard">
       <div class="card-head">
         <div class="card-title">文字与字体样式（实时预览）</div>
@@ -809,8 +882,221 @@ PANEL_HTML = """<!DOCTYPE html>
       }
     }
 
+    let creativeCatalog = null;
+    let creativePreviewTimer = null;
+
+    function fillSimpleOptions(selId, items, selectedVal) {
+      const sel = document.getElementById(selId);
+      if (!sel) return;
+      sel.innerHTML = '';
+      (items || []).forEach(it => {
+        const opt = document.createElement('option');
+        opt.value = it.id;
+        opt.textContent = it.label;
+        if (it.id === selectedVal) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+
+    function updateCreativeVisibility() {
+      const style = document.getElementById('creativeStyle').value || 'none';
+      const engine = document.getElementById('creativeEngine').value || 'local';
+      const weatherOn = document.getElementById('chkWeatherEnabled').checked;
+      const isStyled = style !== 'none';
+
+      document.getElementById('creativeIntensityRow').style.display = isStyled ? '' : 'none';
+      document.getElementById('creativeEngineRow').style.display = isStyled ? '' : 'none';
+      document.getElementById('creativeAiLimitRow').style.display = (isStyled && engine === 'ai') ? '' : 'none';
+      document.getElementById('creativeSealRow').style.display = (style === 'ukiyoe') ? '' : 'none';
+      document.getElementById('weatherConfigBox').style.display = weatherOn ? '' : 'none';
+
+      const styleObj = ((creativeCatalog && creativeCatalog.art_styles) || []).find(x => x.id === style);
+      const engineObj = ((creativeCatalog && creativeCatalog.art_engines) || []).find(x => x.id === engine);
+      const cache = (creativeCatalog && creativeCatalog.art_cache) || {};
+      let desc = styleObj ? styleObj.desc : '';
+      if (isStyled && engineObj) {
+        desc += ' ' + engineObj.desc;
+        if (engine === 'ai') {
+          desc += '（已缓存 ' + (cache.cached_images || 0) + ' 张 AI 艺术图，今日已调用 ' + (cache.ai_used_today || 0) + ' 次）';
+        }
+      }
+      document.getElementById('creativeArtDesc').textContent = desc;
+    }
+
+    function updateCreativePreview() {
+      clearTimeout(creativePreviewTimer);
+      creativePreviewTimer = setTimeout(() => {
+        const q = new URLSearchParams({
+          art_style: document.getElementById('creativeStyle').value || 'none',
+          art_intensity: document.getElementById('creativeIntensity').value || 'medium',
+          art_ukiyoe_seal: document.getElementById('chkUkiyoeSeal').checked ? '1' : '0',
+          weather_enabled: document.getElementById('chkWeatherEnabled').checked ? '1' : '0',
+          weather_show_badge: document.getElementById('chkWeatherBadge').checked ? '1' : '0',
+          weather_city: document.getElementById('creativeWeatherCity').value.trim() || '上海',
+          t: String(Date.now()),
+        });
+        const img = document.getElementById('creativePreviewImg');
+        const hint = document.getElementById('creativePreviewHint');
+        hint.textContent = '正在生成 6 色墨水屏预览...';
+        img.onload = () => {
+          img.style.display = 'block';
+          hint.textContent = '所见即所得 800×480 六色预览（预览走本地零费用，点保存即应用到相框）';
+        };
+        img.onerror = () => {
+          hint.textContent = '预览生成失败，请检查 Unraid 服务端连接';
+        };
+        img.src = '/api/creative/preview.png?' + q.toString();
+      }, 150);
+    }
+
+    function onCreativeChange(refreshPreview) {
+      updateCreativeVisibility();
+      if (refreshPreview) updateCreativePreview();
+    }
+
+    async function loadCreative() {
+      const chip = document.getElementById('creativeChip');
+      try {
+        const res = await fetch('/api/creative');
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        creativeCatalog = data;
+        const s = data.settings || {};
+
+        fillSimpleOptions('creativeStyle', data.art_styles, s.art_style || 'none');
+        fillSimpleOptions('creativeIntensity', data.art_intensities, s.art_intensity || 'medium');
+        fillSimpleOptions('creativeEngine', data.art_engines, s.art_engine || 'local');
+        fillSimpleOptions('creativeWeatherMode', data.weather_modes, s.weather_ai_rerank ? 'ai' : 'local');
+        document.getElementById('creativeAiLimit').value = String(s.art_ai_daily_limit || 2);
+        document.getElementById('chkUkiyoeSeal').checked = s.art_ukiyoe_seal !== false;
+        document.getElementById('chkWeatherEnabled').checked = !!s.weather_enabled;
+        document.getElementById('creativeWeatherCity').value = s.weather_city || '上海';
+        document.getElementById('chkWeatherBadge').checked = s.weather_show_badge !== false;
+
+        const styleObj = (data.art_styles || []).find(x => x.id === (s.art_style || 'none'));
+        const styleName = styleObj ? styleObj.label.split('（')[0] : '原图';
+        const parts = [s.art_style && s.art_style !== 'none' ? styleName : '原图'];
+        if (s.weather_enabled) parts.push('懂天气');
+        chip.textContent = parts.join(' · ');
+        chip.className = 'chip ' + ((s.art_style && s.art_style !== 'none') || s.weather_enabled ? 'ok' : '');
+
+        const w = data.weather;
+        const liveBadge = document.getElementById('weatherLiveBadge');
+        if (w && w.badge) {
+          liveBadge.textContent = w.badge + ' · ' + (w.theme_label || '');
+        } else {
+          liveBadge.textContent = '';
+        }
+
+        const latest = data.latest_creative || {};
+        const sumEl = document.getElementById('weatherSummaryDesc');
+        if (latest.weather_summary) {
+          sumEl.textContent = '最近选片导语：' + latest.weather_summary;
+        } else {
+          sumEl.textContent = '开启后将结合今日真实天气与照片画面描述挑选最应景的回忆（离线自动回退原有选片）。';
+        }
+
+        updateCreativeVisibility();
+        updateCreativePreview();
+      } catch (e) {
+        chip.textContent = '服务端未连接';
+        chip.className = 'chip warn';
+        document.getElementById('creativePreviewHint').textContent = '无法连接 Unraid 服务端：' + e.message;
+      }
+    }
+
+    async function probeWeather() {
+      const city = document.getElementById('creativeWeatherCity').value.trim() || '上海';
+      const btn = document.getElementById('btnTestWeather');
+      btn.disabled = true;
+      showToast('正在查询 ' + city + ' 实时天气...', 6000);
+      try {
+        const res = await fetch('/api/creative/weather?city=' + encodeURIComponent(city) + '&force=1');
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        const w = data.weather || {};
+        document.getElementById('weatherLiveBadge').textContent = (w.badge || city) + ' · ' + (w.theme_label || '');
+        showToast('天气已同步：' + (w.badge || city), 3500);
+        updateCreativePreview();
+      } catch (e) {
+        showToast('天气查询失败：' + e.message, 4500);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function saveCreative(refreshScreen) {
+      const btns = document.querySelectorAll('#btnCreativeApply,#btnCreativeSaveOnly,#btnCreativeReset');
+      btns.forEach(b => b.disabled = true);
+      showToast(refreshScreen ? '正在保存、按新风格重新渲染并刷上相框（约 15 秒）...' : '正在保存并重新渲染今日照片...', 25000);
+      try {
+        const payload = {
+          art_style: document.getElementById('creativeStyle').value || 'none',
+          art_intensity: document.getElementById('creativeIntensity').value || 'medium',
+          art_engine: document.getElementById('creativeEngine').value || 'local',
+          art_ukiyoe_seal: document.getElementById('chkUkiyoeSeal').checked,
+          art_ai_daily_limit: Number(document.getElementById('creativeAiLimit').value || 2),
+          weather_enabled: document.getElementById('chkWeatherEnabled').checked,
+          weather_city: document.getElementById('creativeWeatherCity').value.trim() || '上海',
+          weather_ai_rerank: document.getElementById('creativeWeatherMode').value !== 'local',
+          weather_show_badge: document.getElementById('chkWeatherBadge').checked,
+          rerender: true,
+          refresh_screen: !!refreshScreen,
+        };
+        const res = await fetch('/api/creative', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        const fb = ((data.creative_result || {}).art_result || {}).fallback_reason || '';
+        if (data.refresh_error) {
+          showToast('配置已保存，但刷屏失败：' + data.refresh_error, 5500);
+        } else if (data.rerender_error) {
+          showToast('配置已保存，但重渲染失败：' + data.rerender_error, 5500);
+        } else if (fb) {
+          showToast((refreshScreen ? '已刷上相框（' : '已保存（') + fb + '）', 6000);
+        } else {
+          showToast(refreshScreen ? '风格与选片配置已保存并刷上相框' : '配置已保存并完成重渲染', 3500);
+        }
+        await loadCreative();
+        if (refreshScreen) {
+          await loadStatus();
+          loadServerStats();
+        }
+      } catch (e) {
+        showToast('保存创意配置失败：' + e.message, 4500);
+      } finally {
+        btns.forEach(b => b.disabled = false);
+      }
+    }
+
+    async function resetCreative() {
+      if (!confirm('确认关闭艺术风格与懂天气选片，恢复原图默认？')) return;
+      const btns = document.querySelectorAll('#btnCreativeApply,#btnCreativeSaveOnly,#btnCreativeReset');
+      btns.forEach(b => b.disabled = true);
+      showToast('正在恢复原图默认并重新渲染...', 15000);
+      try {
+        const res = await fetch('/api/creative', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({reset: true, rerender: true, refresh_screen: false}),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        showToast('已恢复原图默认配置', 3000);
+        await loadCreative();
+      } catch (e) {
+        showToast('恢复失败：' + e.message, 4500);
+      } finally {
+        btns.forEach(b => b.disabled = false);
+      }
+    }
+
     loadStatus();
     loadServerStats();
+    loadCreative();
     loadTypography();
     pollAnalyzeStatus();
   </script>
@@ -1006,6 +1292,70 @@ def create_app(
             return resp
         except Exception as exc:
             return jsonify({"error": str(exc)}), 502
+
+    @app.get("/api/creative")
+    def api_creative_get():
+        try:
+            with_weather = str(request.args.get("with_weather", "")).strip() == "1"
+            return jsonify(client.get_server_creative(with_weather=with_weather))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/creative")
+    def api_creative_save():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        refresh_screen = bool(body.get("refresh_screen", False))
+        try:
+            server_res = client.save_server_creative(body)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+        screen_refreshed = False
+        refresh_error = ""
+        if refresh_screen:
+            try:
+                client.refresh(index=0, force=True)
+                screen_refreshed = True
+            except Exception as exc:
+                refresh_error = str(exc)
+
+        out = dict(server_res)
+        out["screen_refreshed"] = screen_refreshed
+        if refresh_error:
+            out["refresh_error"] = refresh_error
+        return jsonify(out)
+
+    @app.get("/api/creative/preview.png")
+    def api_creative_preview():
+        params = {
+            k: str(v)
+            for k, v in request.args.items()
+            if k in (
+                "art_style",
+                "art_engine",
+                "art_intensity",
+                "art_ukiyoe_seal",
+                "weather_enabled",
+                "weather_show_badge",
+                "weather_city",
+            )
+        }
+        try:
+            png_bytes = client.fetch_server_creative_preview(params)
+            resp = Response(png_bytes, mimetype="image/png")
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 502
+
+    @app.get("/api/creative/weather")
+    def api_creative_weather():
+        city = str(request.args.get("city", "") or "").strip() or "上海"
+        force = str(request.args.get("force", "1")).strip() in ("1", "true", "yes")
+        try:
+            return jsonify(client.probe_server_weather(city=city, force=force))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
 
     @app.post("/api/config")
     def api_update_config():
