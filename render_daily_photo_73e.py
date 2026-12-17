@@ -40,6 +40,16 @@ from text_renderer import (
     load_ui_typography_settings,
     render_text_bar_layers,
 )
+from art_stylizer import (
+    DEFAULT_CREATIVE_SETTINGS,
+    load_creative_settings,
+    normalize_creative_settings,
+    stylize_photo_for_e6,
+)
+from weather_curator import (
+    choose_photos_with_weather,
+    fetch_weather_snapshot,
+)
 
 import importlib.util
 from types import SimpleNamespace
@@ -187,6 +197,24 @@ def get_runtime_config() -> Dict[str, Any]:
             default_supersample_scale=text_supersample_scale,
         )
 
+    creative_settings_path = bin_output_dir.parent / "creative_settings.json"
+    ui_creative = load_creative_settings(creative_settings_path)
+    cfg_creative_defaults = {
+        "art_style": getattr(cfg, "E6_ART_STYLE", DEFAULT_CREATIVE_SETTINGS["art_style"]),
+        "art_engine": getattr(cfg, "E6_ART_ENGINE", DEFAULT_CREATIVE_SETTINGS["art_engine"]),
+        "art_intensity": getattr(cfg, "E6_ART_INTENSITY", DEFAULT_CREATIVE_SETTINGS["art_intensity"]),
+        "art_ukiyoe_seal": getattr(cfg, "E6_ART_UKIYOE_SEAL", DEFAULT_CREATIVE_SETTINGS["art_ukiyoe_seal"]),
+        "art_ai_model": getattr(cfg, "E6_ART_AI_MODEL", DEFAULT_CREATIVE_SETTINGS["art_ai_model"]),
+        "art_ai_daily_limit": getattr(cfg, "E6_ART_AI_DAILY_LIMIT", DEFAULT_CREATIVE_SETTINGS["art_ai_daily_limit"]),
+        "weather_enabled": getattr(cfg, "E6_WEATHER_ENABLED", DEFAULT_CREATIVE_SETTINGS["weather_enabled"]),
+        "weather_city": getattr(cfg, "E6_WEATHER_CITY", DEFAULT_CREATIVE_SETTINGS["weather_city"]),
+        "weather_ai_rerank": getattr(cfg, "E6_WEATHER_AI_RERANK", DEFAULT_CREATIVE_SETTINGS["weather_ai_rerank"]),
+        "weather_show_badge": getattr(cfg, "E6_WEATHER_SHOW_BADGE", DEFAULT_CREATIVE_SETTINGS["weather_show_badge"]),
+    }
+    creative_settings = ui_creative if ui_creative is not None else normalize_creative_settings(cfg_creative_defaults)
+    api_channels = list(getattr(cfg, "API_CHANNELS", []) or [])
+    ai_image_api_key = str(getattr(cfg, "E6_AI_IMAGE_API_KEY", "") or "").strip()
+
     return {
         "db_path": db_path,
         "bin_output_dir": bin_output_dir,
@@ -210,6 +238,13 @@ def get_runtime_config() -> Dict[str, Any]:
         "typography_settings_path": typography_settings_path,
         "ui_typography_settings": ui_settings,
         "ui_typography_active": ui_typography_active,
+        "creative_settings": creative_settings,
+        "creative_settings_path": creative_settings_path,
+        "ui_creative_active": ui_creative is not None,
+        "art_cache_dir": bin_output_dir.parent / "art_cache",
+        "weather_cache_path": bin_output_dir.parent / "weather_cache.json",
+        "api_channels": api_channels,
+        "ai_image_api_key": ai_image_api_key,
     }
 
 
@@ -277,21 +312,36 @@ def extract_date_from_exif(exif_json: Optional[str]) -> str:
     return ""
 
 
+def _get_table_columns(conn: sqlite3.Connection, table: str = "photo_scores") -> set[str]:
+    try:
+        return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    except Exception:
+        return set()
+
+
 def load_sim_rows(db_path: Path) -> List[Dict[str, Any]]:
     if not db_path.exists():
         raise SystemExit(f"找不到数据库文件: {db_path}")
 
     conn = sqlite3.connect(db_path)
+    cols = _get_table_columns(conn, "photo_scores")
+    cap_expr = "caption" if "caption" in cols else "NULL"
+    type_expr = "type" if "type" in cols else "NULL"
+    beauty_expr = "beauty_score" if "beauty_score" in cols else "NULL"
+
     c = conn.cursor()
     rows = c.execute(
-        """
+        f"""
         SELECT path,
                exif_json,
                side_caption,
                memory_score,
                exif_gps_lat,
                exif_gps_lon,
-               exif_city
+               exif_city,
+               {cap_expr},
+               {type_expr},
+               {beauty_expr}
         FROM photo_scores
         WHERE exif_json IS NOT NULL
         """
@@ -299,7 +349,7 @@ def load_sim_rows(db_path: Path) -> List[Dict[str, Any]]:
     conn.close()
 
     items: List[Dict[str, Any]] = []
-    for path, exif_json, side_caption, memory_score, gps_lat, gps_lon, exif_city in rows:
+    for path, exif_json, side_caption, memory_score, gps_lat, gps_lon, exif_city, caption, ptype, beauty_score in rows:
         date_str = extract_date_from_exif(exif_json)
         if not date_str:
             continue
@@ -309,13 +359,18 @@ def load_sim_rows(db_path: Path) -> List[Dict[str, Any]]:
             _, m, d = map(int, date_str.split("-"))
         except Exception:
             continue
+        path_str = str(path)
         items.append(
             {
-                "path": str(path),
+                "photo_id": compute_photo_id(path_str),
+                "path": path_str,
                 "date": date_str,
                 "md": f"{m:02d}-{d:02d}",
                 "side": side_caption or "",
+                "caption": caption or "",
+                "type": ptype or "",
                 "memory": float(memory_score) if memory_score is not None else -1.0,
+                "beauty": float(beauty_score) if beauty_score is not None else -1.0,
                 "lat": gps_lat,
                 "lon": gps_lon,
                 "city": exif_city or "",
@@ -576,12 +631,21 @@ def _enhance_photo(
     return out
 
 
+def _merge_date_and_weather(date_display: str, weather_badge: str) -> str:
+    d = (date_display or "").strip()
+    w = (weather_badge or "").strip()
+    if d and w:
+        return f"{d} · {w}"
+    return d or w
+
+
 def _render_text_bar_l(
     item: Dict[str, Any],
     width: int,
     height: int,
     orientation: str,
     font_path: Optional[Path],
+    weather_badge: str = "",
 ) -> Image.Image:
     """
     把底部文字区单独渲染为灰度图 ("L", 白底 255 + 黑字 0)，
@@ -593,7 +657,7 @@ def _render_text_bar_l(
     padding_x = 24
     text_width = width - 2 * padding_x
     side_text = (item.get("side") or "").strip()
-    date_display = format_date_display(item.get("date") or "")
+    date_display = _merge_date_and_weather(format_date_display(item.get("date") or ""), weather_badge)
     loc_display = format_location(item.get("lat"), item.get("lon"), item.get("city") or "")
 
     # 顶部分隔细线，增强照片与纸面留白区的层次感
@@ -667,10 +731,17 @@ def render_e6_indexed(
     supersample_scale: int = 4,
     typography: Optional[TypographyConfig] = None,
     text_renderer: Optional[TextRenderer] = None,
+    creative_settings: Optional[Dict[str, Any]] = None,
+    art_cache_dir: Optional[Path] = None,
+    api_channels: Optional[Sequence[Dict[str, Any]]] = None,
+    ai_image_api_key: str = "",
+    allow_ai_call: bool = True,
+    weather_badge: str = "",
+    art_meta_out: Optional[Dict[str, Any]] = None,
 ) -> Image.Image:
     """
     渲染并量化为 6 色索引图（PIL mode="P"，索引值严格位于 0..5，对应 E6_HW_INDICES）：
-    - 图片层：保留六色校准调色板 + Floyd-Steinberg 抖动量化
+    - 图片层：可选艺术风格重绘（孔版印刷/浮世绘/波普漫画，本地或 AI）+ 六色校准调色板 Floyd-Steinberg 抖动量化
     - 文字层：在屏幕原生分辨率上独立渲染 1-bit Mask，并在图片量化完成后直接写入 E6 原生色索引；
       合成后绝不再执行缩放、抖动或二次量化
     - landscape: 返回 800x480
@@ -719,16 +790,34 @@ def render_e6_indexed(
         photo = ImageOps.exif_transpose(raw_img).convert("RGB")
 
     photo_fitted = _fit_photo_to_area(photo, canvas_w, photo_h, crop_mode=crop_mode)
-    photo_enhanced = _enhance_photo(
-        photo_fitted,
-        saturation=saturation,
-        contrast=contrast,
-        sharpness=sharpness,
-    )
+
+    # 若启用了艺术风格（孔版画/浮世绘/波普漫画），在六色量化前执行风格化处理
+    art_style = str((creative_settings or {}).get("art_style") or "none").strip().lower()
+    if creative_settings and art_style != "none":
+        pid = str(item.get("photo_id") or compute_photo_id(str(img_path)))
+        photo_prepared, art_meta = stylize_photo_for_e6(
+            photo_fitted,
+            settings=creative_settings,
+            photo_id=pid,
+            orientation=orientation,
+            cache_dir=art_cache_dir,
+            api_channels=api_channels,
+            explicit_api_key=ai_image_api_key,
+            allow_ai_call=allow_ai_call,
+        )
+        if isinstance(art_meta_out, dict):
+            art_meta_out.update(art_meta)
+    else:
+        photo_prepared = _enhance_photo(
+            photo_fitted,
+            saturation=saturation,
+            contrast=contrast,
+            sharpness=sharpness,
+        )
 
     # 1) 仅对照片区域执行 C 级 Floyd-Steinberg 六色抖动
     pal_img = _build_palette_image(palette_mode)
-    photo_q = photo_enhanced.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
+    photo_q = photo_prepared.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
 
     # 2) 建立原生分辨率 P 模式画布并先写入已量化照片层
     canvas_p = Image.new("P", (canvas_w, canvas_h), color=int(typo.bar_bg_color_index))
@@ -742,7 +831,14 @@ def render_e6_indexed(
         and text_h == (84 if orientation == "landscape" else 100)
     )
     if is_pure_legacy_baseline:
-        text_bar_l = _render_text_bar_l(item, canvas_w, text_h, orientation, resolved_font)
+        text_bar_l = _render_text_bar_l(
+            item,
+            canvas_w,
+            text_h,
+            orientation,
+            resolved_font,
+            weather_badge=weather_badge,
+        )
         mask_1bit = text_bar_l.point([255 if v < text_threshold else 0 for v in range(256)], mode="1")
         composite_text_mask(
             canvas_p,
@@ -753,7 +849,7 @@ def render_e6_indexed(
             fill_bg=True,
         )
     else:
-        date_display = format_date_display(item.get("date") or "")
+        date_display = _merge_date_and_weather(format_date_display(item.get("date") or ""), weather_badge)
         loc_display = format_location(item.get("lat"), item.get("lon"), item.get("city") or "")
         layers = render_text_bar_layers(
             side_text=item.get("side") or "",
@@ -866,6 +962,9 @@ def render_daily_batch(
     text_threshold: Optional[int] = None,
     supersample_scale: Optional[int] = None,
     typography: Optional[TypographyConfig] = None,
+    creative_settings: Optional[Dict[str, Any]] = None,
+    weather_snapshot: Optional[Dict[str, Any]] = None,
+    allow_ai_call: bool = True,
 ) -> Dict[str, Any]:
     rc = get_runtime_config()
     target_date = today or dt.date.today()
@@ -873,7 +972,8 @@ def render_daily_batch(
     target_count = count if count is not None else rc["daily_photo_quantity"]
     target_palette = palette_mode or rc["palette_mode"]
     target_db = db_path or rc["db_path"]
-    target_out_base = (output_root or rc["bin_output_dir"]) / "73e"
+    target_out_root = output_root or rc["bin_output_dir"]
+    target_out_base = target_out_root / "73e"
     target_font = font_path if font_path is not None else rc["font_path"]
     target_text_mode = text_mode or rc["text_render_mode"]
     target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
@@ -883,21 +983,59 @@ def render_daily_batch(
         if (rc["text_render_mode"] != "legacy" or rc.get("ui_typography_active") or getattr(cfg, "E6_TYPOGRAPHY", None))
         else None
     )
+    target_creative = (
+        normalize_creative_settings(creative_settings)
+        if creative_settings is not None
+        else rc["creative_settings"]
+    )
+    art_cache_dir = target_out_root.parent / "art_cache"
+    weather_cache_path = target_out_root.parent / "weather_cache.json"
     tr = TextRenderer(FontRegistry(rc["font_dirs"]))
 
     items = load_sim_rows(target_db)
     if not items:
         raise SystemExit("没有可用照片（exif_json 为空或解析失败）。")
 
-    photos, info = choose_photos_for_today(
-        items,
-        target_date,
-        count=target_count,
-        memory_threshold=rc["memory_threshold"],
-        rng=rng,
-        fallback_mode=rc["daily_fallback_mode"],
-        on_this_day_window_days=rc["on_this_day_window_days"],
-    )
+    # 1) 懂天气选片（未开启或天气获取失败时无缝回退原有选片逻辑）
+    active_weather: Optional[Dict[str, Any]] = None
+    weather_badge = ""
+    if target_creative.get("weather_enabled"):
+        active_weather = weather_snapshot
+        if active_weather is None:
+            active_weather = fetch_weather_snapshot(
+                city=str(target_creative.get("weather_city") or "上海"),
+                cache_path=weather_cache_path,
+                today=target_date,
+            )
+        if active_weather and target_creative.get("weather_show_badge", True):
+            weather_badge = str(active_weather.get("badge") or "")
+
+    if active_weather is not None:
+        photos, info = choose_photos_with_weather(
+            items,
+            target_date,
+            weather=active_weather,
+            count=target_count,
+            memory_threshold=rc["memory_threshold"],
+            rng=rng,
+            on_this_day_window_days=rc["on_this_day_window_days"],
+            use_ai_rerank=bool(target_creative.get("weather_ai_rerank", True)),
+            api_channels=rc["api_channels"],
+        )
+    else:
+        photos, info = choose_photos_for_today(
+            items,
+            target_date,
+            count=target_count,
+            memory_threshold=rc["memory_threshold"],
+            rng=rng,
+            fallback_mode=rc["daily_fallback_mode"],
+            on_this_day_window_days=rc["on_this_day_window_days"],
+        )
+        if target_creative.get("weather_enabled"):
+            info["weather_curated"] = False
+            info["weather_fallback"] = True
+
     if not photos:
         raise SystemExit("选片结果为空。")
 
@@ -907,15 +1045,18 @@ def render_daily_batch(
     for idx, chosen in enumerate(photos):
         entry: Dict[str, Any] = {
             "index": idx,
+            "photo_id": chosen.get("photo_id") or compute_photo_id(chosen["path"]),
             "date": chosen["date"],
             "md": chosen["md"],
             "memory": chosen["memory"],
             "city": chosen.get("city", ""),
             "side": chosen.get("side", ""),
+            "weather_reason": chosen.get("weather_reason", ""),
             "files": {},
         }
         meta_photos.append(entry)
 
+    last_art_meta: Dict[str, Any] = {}
     for orient in target_orientations:
         if orient not in VALID_ORIENTATIONS:
             continue
@@ -923,6 +1064,9 @@ def render_daily_batch(
         orient_dir.mkdir(parents=True, exist_ok=True)
 
         for idx, chosen in enumerate(photos):
+            art_meta_this: Dict[str, Any] = {}
+            # 为保护 AI 付费配额，每日批量渲染仅对主图 photo_0 主动发起新 AI 生成；
+            # 其余候选若已命中缓存则直接复用 AI 缓存，否则自动走本地艺术风格引擎。
             indexed_img = render_e6_indexed(
                 chosen,
                 orientation=orient,
@@ -937,7 +1081,16 @@ def render_daily_batch(
                 supersample_scale=target_ss,
                 typography=target_typo,
                 text_renderer=tr,
+                creative_settings=target_creative,
+                art_cache_dir=art_cache_dir,
+                api_channels=rc["api_channels"],
+                ai_image_api_key=rc["ai_image_api_key"],
+                allow_ai_call=(allow_ai_call and idx == 0),
+                weather_badge=weather_badge,
+                art_meta_out=art_meta_this,
             )
+            if idx == 0 and art_meta_this:
+                last_art_meta = dict(art_meta_this)
             preview_rgb = indexed_to_preview_rgb(indexed_img, palette_mode=target_palette)
             bin_data = pack_e6_4bpp(indexed_img)
 
@@ -955,6 +1108,8 @@ def render_daily_batch(
                 "size": len(bin_data),
                 "sha256": sha,
             }
+            if art_meta_this:
+                meta_photos[idx]["art"] = art_meta_this
             print(f"[OK-73e][{orient}] photo_{idx}: {chosen['date']} | sha256={sha[:12]} | {len(bin_data)}B")
 
         # 清理超出本次数量上限的旧索引文件，避免残留旧图误读
@@ -981,6 +1136,16 @@ def render_daily_batch(
         "orientations": target_orientations,
         "palette_mode": target_palette,
         "text_render_mode": target_text_mode,
+        "creative": {
+            "art_style": target_creative["art_style"],
+            "art_engine": target_creative["art_engine"],
+            "art_intensity": target_creative["art_intensity"],
+            "art_result": last_art_meta,
+            "weather_enabled": bool(target_creative["weather_enabled"]),
+            "weather_city": target_creative["weather_city"],
+            "weather_badge": weather_badge,
+            "weather_summary": info.get("weather_summary", ""),
+        },
         "count": len(photos),
         "selection_info": info,
         "photos": meta_photos,
@@ -1002,16 +1167,24 @@ def load_library_rows(db_path: Path) -> List[Dict[str, Any]]:
         raise FileNotFoundError(f"找不到数据库文件: {db_path}")
 
     conn = sqlite3.connect(db_path)
+    cols = _get_table_columns(conn, "photo_scores")
+    cap_expr = "caption" if "caption" in cols else "NULL"
+    type_expr = "type" if "type" in cols else "NULL"
+    beauty_expr = "beauty_score" if "beauty_score" in cols else "NULL"
+
     c = conn.cursor()
     rows = c.execute(
-        """
+        f"""
         SELECT path,
                exif_json,
                side_caption,
                memory_score,
                exif_gps_lat,
                exif_gps_lon,
-               exif_city
+               exif_city,
+               {cap_expr},
+               {type_expr},
+               {beauty_expr}
         FROM photo_scores
         WHERE path IS NOT NULL AND path != ''
         """
@@ -1019,7 +1192,7 @@ def load_library_rows(db_path: Path) -> List[Dict[str, Any]]:
     conn.close()
 
     items: List[Dict[str, Any]] = []
-    for path, exif_json, side_caption, memory_score, gps_lat, gps_lon, exif_city in rows:
+    for path, exif_json, side_caption, memory_score, gps_lat, gps_lon, exif_city, caption, ptype, beauty_score in rows:
         path_str = str(path)
         if "screenshot" in path_str.lower():
             continue
@@ -1040,7 +1213,10 @@ def load_library_rows(db_path: Path) -> List[Dict[str, Any]]:
                 "date": date_str,
                 "md": md,
                 "side": side_caption or "",
+                "caption": caption or "",
+                "type": ptype or "",
                 "memory": float(memory_score) if memory_score is not None else -1.0,
+                "beauty": float(beauty_score) if beauty_score is not None else -1.0,
                 "lat": gps_lat,
                 "lon": gps_lon,
                 "city": exif_city or "",
@@ -1067,13 +1243,16 @@ def render_random_photo_on_demand(
     text_threshold: Optional[int] = None,
     supersample_scale: Optional[int] = None,
     typography: Optional[TypographyConfig] = None,
+    creative_settings: Optional[Dict[str, Any]] = None,
+    allow_ai_call: bool = True,
 ) -> Dict[str, Any]:
     """从全库随机抽取一张未重复照片，实时渲染横/竖双方向 E6 产物到 73e/<orient>/random.{bin,png}。"""
     rc = get_runtime_config()
     target_orientations = list(orientations) if orientations else rc["render_orientations"]
     target_palette = palette_mode or rc["palette_mode"]
     target_db = db_path or rc["db_path"]
-    target_out_base = (output_root or rc["bin_output_dir"]) / "73e"
+    target_out_root = output_root or rc["bin_output_dir"]
+    target_out_base = target_out_root / "73e"
     target_font = font_path if font_path is not None else rc["font_path"]
     target_text_mode = text_mode or rc["text_render_mode"]
     target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
@@ -1083,6 +1262,13 @@ def render_random_photo_on_demand(
         if (rc["text_render_mode"] != "legacy" or rc.get("ui_typography_active") or getattr(cfg, "E6_TYPOGRAPHY", None))
         else None
     )
+    target_creative = (
+        normalize_creative_settings(creative_settings)
+        if creative_settings is not None
+        else rc["creative_settings"]
+    )
+    art_cache_dir = target_out_root.parent / "art_cache"
+    weather_cache_path = target_out_root.parent / "weather_cache.json"
     tr = TextRenderer(FontRegistry(rc["font_dirs"]))
     r = rng if rng is not None else random.Random()
 
@@ -1102,13 +1288,25 @@ def render_random_photo_on_demand(
     chosen = r.choice(candidates)
     target_out_base.mkdir(parents=True, exist_ok=True)
 
+    weather_badge = ""
+    if target_creative.get("weather_enabled") and target_creative.get("weather_show_badge", True):
+        snap = fetch_weather_snapshot(
+            city=str(target_creative.get("weather_city") or "上海"),
+            cache_path=weather_cache_path,
+            timeout=4.0,
+        )
+        if snap:
+            weather_badge = str(snap.get("badge") or "")
+
     files_meta: Dict[str, Any] = {}
+    art_meta_last: Dict[str, Any] = {}
     for orient in target_orientations:
         if orient not in VALID_ORIENTATIONS:
             continue
         orient_dir = target_out_base / orient
         orient_dir.mkdir(parents=True, exist_ok=True)
 
+        art_meta_this: Dict[str, Any] = {}
         indexed_img = render_e6_indexed(
             chosen,
             orientation=orient,
@@ -1123,7 +1321,16 @@ def render_random_photo_on_demand(
             supersample_scale=target_ss,
             typography=target_typo,
             text_renderer=tr,
+            creative_settings=target_creative,
+            art_cache_dir=art_cache_dir,
+            api_channels=rc["api_channels"],
+            ai_image_api_key=rc["ai_image_api_key"],
+            allow_ai_call=allow_ai_call,
+            weather_badge=weather_badge,
+            art_meta_out=art_meta_this,
         )
+        if art_meta_this:
+            art_meta_last = dict(art_meta_this)
         preview_rgb = indexed_to_preview_rgb(indexed_img, palette_mode=target_palette)
         bin_data = pack_e6_4bpp(indexed_img)
 
@@ -1155,6 +1362,8 @@ def render_random_photo_on_demand(
         "orientations": target_orientations,
         "palette_mode": target_palette,
         "text_render_mode": target_text_mode,
+        "art": art_meta_last,
+        "weather_badge": weather_badge,
         "files": files_meta,
     }
     meta_path = target_out_base / "random_meta.json"

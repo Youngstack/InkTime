@@ -124,4 +124,27 @@ E6_FONT_DIRS = []
 # }
 E6_TYPOGRAPHY = {}
 
+# =========================================================
+# 第二阶段玩法：AI/本地艺术风格重绘 & 懂天气选片（也可直接在 Web 控制台配置）
+# =========================================================
+# 艺术风格："none"（原图）| "risograph"（孔版印刷）| "ukiyoe"（浮世绘版画）| "pop_comic"（复古波普漫画）
+E6_ART_STYLE = "none"
+# 风格引擎："local"（本地免费·离线 1 秒出图）| "ai"（Gemini 图生图·自动缓存，失败自动降级本地）
+E6_ART_ENGINE = "local"
+# 风格强度："light" | "medium" | "strong"
+E6_ART_INTENSITY = "medium"
+# 浮世绘右下角朱红落款小印
+E6_ART_UKIYOE_SEAL = True
+# 可选：AI 图生图模型与独立 Key（留空则自动复用 API_CHANNELS 中的 Gemini Key）
+E6_ART_AI_MODEL = "gemini-2.5-flash-image"
+E6_ART_AI_DAILY_LIMIT = 2
+E6_AI_IMAGE_API_KEY = ""
+
+# 懂天气选片（Open-Meteo 免 Key 实时天气 + 画面语义匹配 + 可选 Gemini 免费 AI 策展）
+E6_WEATHER_ENABLED = False
+E6_WEATHER_CITY = "上海"
+E6_WEATHER_AI_RERANK = True
+E6_WEATHER_SHOW_BADGE = True
+
+
 

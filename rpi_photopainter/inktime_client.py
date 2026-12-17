@@ -825,6 +825,47 @@ class InkTimePhotoPainterClient:
         resp.raise_for_status()
         return resp.content
 
+    def get_server_creative(self, with_weather: bool = False) -> Dict[str, Any]:
+        """读取服务端当前艺术重绘与懂天气选片配置、缓存统计与最新天气状态。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/creative"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 12.0)
+        params = {"with_weather": "1"} if with_weather else None
+        resp = requests.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def save_server_creative(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """保存艺术重绘与懂天气选片配置到服务端（可选立即重渲染当日图片）。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/creative"
+        timeout = max(float(self.cfg["http_timeout_sec"]), 90.0)
+        resp = requests.post(url, json=payload, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def fetch_server_creative_preview(self, params: Dict[str, str]) -> bytes:
+        """向服务端请求实时 E6 艺术风格预览 PNG（使用当前照片或默认示意场景）。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/creative/preview.png"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 8.0), 25.0)
+        resp = requests.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        return resp.content
+
+    def probe_server_weather(self, city: str, force: bool = True) -> Dict[str, Any]:
+        """实时查询指定城市天气，用于 Web 面板「立即测天气」。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/creative/weather"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 8.0), 15.0)
+        resp = requests.get(
+            url,
+            params={"city": city, "force": "1" if force else "0"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="InkTime RPi Zero PhotoPainter (7.3\" E6) 客户端")
