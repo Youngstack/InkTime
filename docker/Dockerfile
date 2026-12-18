@@ -19,11 +19,12 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY . /app
 
-# 容器内快捷命令：Unraid 定时任务可直接 docker exec inktime inktime-render
+# 容器内快捷命令：Unraid 定时任务可直接 docker exec inktime inktime-render / inktime-paintings-sync
 RUN printf '#!/usr/bin/env bash\nset -euo pipefail\ncd /app\nexec python3 /app/render_daily_photo_73e.py "$@"\n' > /usr/local/bin/inktime-render \
     && printf '#!/usr/bin/env bash\nset -euo pipefail\ncd /app\nexec python3 /app/analyze_photos.py "$@"\n' > /usr/local/bin/inktime-analyze \
     && printf '#!/usr/bin/env bash\nset -euo pipefail\ncd /app\nexec python3 /app/scripts/font_benchmark.py "$@"\n' > /usr/local/bin/inktime-font-bench \
-    && chmod +x /usr/local/bin/inktime-render /usr/local/bin/inktime-analyze /usr/local/bin/inktime-font-bench /app/docker/entrypoint.sh
+    && printf '#!/usr/bin/env bash\nset -euo pipefail\ncd /app\nexec python3 /app/oil_painting_gallery.py "$@"\n' > /usr/local/bin/inktime-paintings-sync \
+    && chmod +x /usr/local/bin/inktime-render /usr/local/bin/inktime-analyze /usr/local/bin/inktime-font-bench /usr/local/bin/inktime-paintings-sync /app/docker/entrypoint.sh
 
 EXPOSE 8765
 

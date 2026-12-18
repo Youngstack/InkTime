@@ -627,11 +627,60 @@ def _catalog_file(cache_dir: Path) -> Path:
     return cache_dir / "catalog.json"
 
 
-def load_painting_catalog(cache_dir: Path) -> List[Dict[str, Any]]:
+def _prefs_file(cache_dir: Path) -> Path:
+    return cache_dir / "preferences.json"
+
+
+def load_painting_preferences(cache_dir: Path) -> Dict[str, Any]:
+    """读取用户对世界油画的偏好设置（liked_ids 喜欢列表、disliked_ids 永久屏蔽列表、自动同步记录）。"""
+    base: Dict[str, Any] = {
+        "liked_ids": [],
+        "disliked_ids": [],
+        "last_auto_sync_date": "",
+    }
+    p = _prefs_file(cache_dir)
+    if not p.is_file():
+        return base
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            liked = [str(x).strip() for x in (raw.get("liked_ids") or []) if str(x).strip()]
+            disliked = [str(x).strip() for x in (raw.get("disliked_ids") or []) if str(x).strip()]
+            # 去重且 disliked 优先于 liked
+            disliked_set = set(disliked)
+            base["liked_ids"] = list(dict.fromkeys(x for x in liked if x not in disliked_set))
+            base["disliked_ids"] = list(dict.fromkeys(disliked))
+            base["last_auto_sync_date"] = str(raw.get("last_auto_sync_date") or "").strip()
+    except Exception:
+        pass
+    return base
+
+
+def save_painting_preferences(cache_dir: Path, prefs: Dict[str, Any]) -> Dict[str, Any]:
+    disliked = list(dict.fromkeys(str(x).strip() for x in (prefs.get("disliked_ids") or []) if str(x).strip()))
+    disliked_set = set(disliked)
+    liked = list(dict.fromkeys(
+        str(x).strip() for x in (prefs.get("liked_ids") or [])
+        if str(x).strip() and str(x).strip() not in disliked_set
+    ))
+    clean = {
+        "liked_ids": liked,
+        "disliked_ids": disliked,
+        "last_auto_sync_date": str(prefs.get("last_auto_sync_date") or "").strip(),
+    }
+    _atomic_write_json(_prefs_file(cache_dir), clean)
+    return clean
+
+
+def load_painting_catalog(cache_dir: Path, include_disliked: bool = False) -> List[Dict[str, Any]]:
     """
     合并内置 21 幅精选油画与本地已缓存/新发现的 catalog.json。
-    每项附加 local_path 与 is_cached 字段。
+    自动过滤用户已 dislike 删除的作品，并附加 local_path、is_cached、liked 字段。
     """
+    prefs = load_painting_preferences(cache_dir)
+    liked_set = set(prefs["liked_ids"])
+    disliked_set = set(prefs["disliked_ids"])
+
     merged: Dict[str, Dict[str, Any]] = {}
     for item in CURATED_OIL_PAINTINGS:
         merged[item["id"]] = dict(item)
@@ -646,7 +695,7 @@ def load_painting_catalog(cache_dir: Path) -> List[Dict[str, Any]]:
                         pid = str(entry["id"])
                         if pid in merged:
                             # 保留内置中文策划文案，同时合并已发现的尺寸/image_id/cached信息
-                            for k in ("image_id", "image_url", "width", "height", "orientation", "cached_at"):
+                            for k in ("image_id", "image_url", "width", "height", "orientation", "cached_at", "title_en", "artist_en"):
                                 if entry.get(k):
                                     merged[pid][k] = entry[k]
                         else:
@@ -656,9 +705,12 @@ def load_painting_catalog(cache_dir: Path) -> List[Dict[str, Any]]:
 
     out: List[Dict[str, Any]] = []
     for pid, entry in merged.items():
+        if not include_disliked and pid in disliked_set:
+            continue
         img_file = cache_dir / f"{pid}.jpg"
         entry["local_path"] = str(img_file)
         entry["is_cached"] = img_file.is_file() and img_file.stat().st_size > 2048
+        entry["liked"] = pid in liked_set
         out.append(entry)
     return out
 
@@ -666,9 +718,144 @@ def load_painting_catalog(cache_dir: Path) -> List[Dict[str, Any]]:
 def _save_catalog_entries(cache_dir: Path, entries: List[Dict[str, Any]]) -> None:
     clean: List[Dict[str, Any]] = []
     for e in entries:
-        copy_e = {k: v for k, v in e.items() if k not in ("local_path", "is_cached")}
+        copy_e = {k: v for k, v in e.items() if k not in ("local_path", "is_cached", "liked")}
         clean.append(copy_e)
     _atomic_write_json(_catalog_file(cache_dir), clean)
+
+
+def _normalize_painting_id(painting_id: str) -> str:
+    pid = str(painting_id or "").strip()
+    if pid.startswith("oil_"):
+        pid = pid[4:]
+    return pid
+
+
+def set_painting_like(cache_dir: Path, painting_id: str, liked: bool = True) -> Dict[str, Any]:
+    """标记或取消喜欢某幅油画（喜欢的作品在每日轮播与随机换画中获得优先权重）。"""
+    pid = _normalize_painting_id(painting_id)
+    if not pid:
+        return {"ok": False, "error": "缺少 painting_id"}
+    prefs = load_painting_preferences(cache_dir)
+    liked_list = [x for x in prefs["liked_ids"] if x != pid]
+    if liked:
+        liked_list.append(pid)
+        # 若用户重新喜欢，从屏蔽列表移除
+        prefs["disliked_ids"] = [x for x in prefs["disliked_ids"] if x != pid]
+    prefs["liked_ids"] = liked_list
+    saved = save_painting_preferences(cache_dir, prefs)
+    return {
+        "ok": True,
+        "painting_id": pid,
+        "liked": pid in saved["liked_ids"],
+        "liked_total": len(saved["liked_ids"]),
+    }
+
+
+def dislike_and_delete_painting(cache_dir: Path, painting_id: str) -> Dict[str, Any]:
+    """
+    用户点击「不喜欢」：
+    1. 物理删除本地缓存原图与缩略图；
+    2. 从 catalog.json 中移除该作品；
+    3. 永久写入 preferences.json 的 disliked_ids 黑名单，避免后续重复拉取。
+    """
+    pid = _normalize_painting_id(painting_id)
+    if not pid:
+        return {"ok": False, "error": "缺少 painting_id"}
+
+    deleted_file = False
+    img_file = cache_dir / f"{pid}.jpg"
+    if img_file.is_file():
+        try:
+            img_file.unlink()
+            deleted_file = True
+        except Exception:
+            pass
+    thumb_file = cache_dir / "thumbs" / f"{pid}.jpg"
+    if thumb_file.is_file():
+        try:
+            thumb_file.unlink()
+        except Exception:
+            pass
+
+    prefs = load_painting_preferences(cache_dir)
+    prefs["liked_ids"] = [x for x in prefs["liked_ids"] if x != pid]
+    if pid not in prefs["disliked_ids"]:
+        prefs["disliked_ids"].append(pid)
+    saved_prefs = save_painting_preferences(cache_dir, prefs)
+
+    # 同步清理 catalog.json 中的条目
+    catalog = load_painting_catalog(cache_dir, include_disliked=False)
+    _save_catalog_entries(cache_dir, [e for e in catalog if e.get("id") != pid])
+
+    return {
+        "ok": True,
+        "painting_id": pid,
+        "deleted_file": deleted_file,
+        "disliked_total": len(saved_prefs["disliked_ids"]),
+        "cached_total": sum(1 for e in catalog if e.get("is_cached") and e.get("id") != pid),
+    }
+
+
+def get_or_create_painting_thumb(cache_dir: Path, painting_id: str, max_side: int = 360) -> Optional[Path]:
+    """为 Web 画廊网格生成/读取轻量 JPEG 缩略图（约 15~25KB），加速手机端浏览。"""
+    pid = _normalize_painting_id(painting_id)
+    if not pid or "/" in pid or "\\" in pid or ".." in pid:
+        return None
+    src = cache_dir / f"{pid}.jpg"
+    if not src.is_file():
+        return None
+    thumb_dir = cache_dir / "thumbs"
+    thumb_dir.mkdir(parents=True, exist_ok=True)
+    thumb = thumb_dir / f"{pid}.jpg"
+    if thumb.is_file() and thumb.stat().st_mtime >= src.stat().st_mtime and thumb.stat().st_size > 512:
+        return thumb
+    try:
+        with Image.open(src) as im:
+            rgb = ImageOps.exif_transpose(im).convert("RGB")
+            rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            tmp = thumb.with_suffix(".jpg.tmp")
+            rgb.save(tmp, format="JPEG", quality=82, optimize=True)
+            os.replace(tmp, thumb)
+        return thumb
+    except Exception:
+        return src
+
+
+def list_paintings(
+    cache_dir: Path,
+    filter_mode: str = "all",
+    cached_only: bool = True,
+) -> List[Dict[str, Any]]:
+    """返回供 Web 端「油画馆藏管理 / 喜欢与删除」展示的列表（喜欢的置顶，其次按最新缓存倒序）。"""
+    catalog = load_painting_catalog(cache_dir)
+    fmode = str(filter_mode or "all").strip().lower()
+    items: List[Dict[str, Any]] = []
+    for e in catalog:
+        if cached_only and not e.get("is_cached"):
+            continue
+        if fmode == "liked" and not e.get("liked"):
+            continue
+        items.append(
+            {
+                "id": e["id"],
+                "title_zh": e.get("title_zh", ""),
+                "artist_zh": e.get("artist_zh", ""),
+                "year": e.get("year", ""),
+                "museum_zh": e.get("museum_zh", ""),
+                "genre": e.get("genre", ""),
+                "description_zh": e.get("description_zh", ""),
+                "orientation": e.get("orientation") or e.get("preferred_orientation", "landscape"),
+                "is_cached": bool(e.get("is_cached")),
+                "liked": bool(e.get("liked")),
+                "cached_at": e.get("cached_at", ""),
+            }
+        )
+    # 喜欢的排在前面，其次按最新缓存时间倒序
+    items.sort(key=lambda x: (0 if x["liked"] else 1, "" if not x["cached_at"] else x["cached_at"]), reverse=False)
+    # 对同一 liked 分组内部按 cached_at 倒序
+    liked_group = sorted([x for x in items if x["liked"]], key=lambda x: x["cached_at"] or "", reverse=True)
+    other_group = sorted([x for x in items if not x["liked"]], key=lambda x: x["cached_at"] or "", reverse=True)
+    return liked_group + other_group
 
 
 def _resolve_aic_image_url(entry: Dict[str, Any], timeout: float = 12.0) -> Tuple[Optional[str], str]:
@@ -831,104 +1018,506 @@ def _translate_painting_meta_with_gemini(
     return None
 
 
+_DISCOVERY_THEMES: Tuple[Tuple[str, str], ...] = (
+    ("oil on canvas impressionism landscape", "impressionism"),
+    ("oil on canvas Monet Renoir Degas", "impressionism"),
+    ("oil on canvas post impressionism Van Gogh", "post_impressionism"),
+    ("oil on canvas seascape ocean harbor boats", "landscape"),
+    ("oil on canvas countryside village river", "landscape"),
+    ("oil on canvas autumn forest mountain", "landscape"),
+    ("oil on canvas winter snow landscape", "landscape"),
+    ("oil on canvas sunset sky clouds", "landscape"),
+    ("oil on canvas still life flowers bouquet", "classical_modern"),
+    ("oil on canvas garden bridge meadow", "impressionism"),
+)
+
+_ZH_TO_EN_ART_DICT: Tuple[Tuple[str, str], ...] = (
+    ("戴珍珠耳环的少女", "Girl with a Pearl Earring Vermeer"),
+    ("大碗岛的星期天下午", "Sunday on La Grande Jatte Seurat"),
+    ("阿尔勒的卧室", "The Bedroom Van Gogh"),
+    ("日出印象", "Impression Sunrise Monet"),
+    ("最后的晚餐", "Last Supper"),
+    ("蒙娜丽莎", "Mona Lisa"),
+    ("星月夜", "Starry Night Van Gogh"),
+    ("星空", "Starry Night Van Gogh"),
+    ("向日葵", "Sunflowers Van Gogh"),
+    ("鸢尾花", "Irises Van Gogh"),
+    ("麦田", "Wheat Field Van Gogh"),
+    ("杏花", "Almond Blossom Van Gogh"),
+    ("丝柏树", "Cypresses Van Gogh"),
+    ("睡莲", "Water Lilies Monet"),
+    ("干草堆", "Haystacks Monet"),
+    ("撑阳伞的女人", "Woman with a Parasol Monet"),
+    ("鲁昂大教堂", "Rouen Cathedral Monet"),
+    ("夜游者", "Nighthawks Hopper"),
+    ("拾穗者", "The Gleaners Millet"),
+    ("夜巡", "Night Watch Rembrandt"),
+    ("呐喊", "The Scream Munch"),
+    ("舞蹈课", "Dance Class Degas"),
+    ("芭蕾舞女", "Ballet Dancers Degas"),
+    ("美国哥特式", "American Gothic Grant Wood"),
+    ("圣维克多山", "Mont Sainte-Victoire Cezanne"),
+    ("巴别塔", "Tower of Babel Bruegel"),
+    ("收割者", "The Harvesters Bruegel"),
+    ("大溪地", "Tahiti Gauguin"),
+    ("莫奈", "Monet"),
+    ("梵高", "Van Gogh"),
+    ("雷诺阿", "Renoir"),
+    ("德加", "Degas"),
+    ("塞尚", "Cezanne"),
+    ("高更", "Gauguin"),
+    ("修拉", "Seurat"),
+    ("马奈", "Manet"),
+    ("毕沙罗", "Pissarro"),
+    ("维米尔", "Vermeer"),
+    ("伦勃朗", "Rembrandt"),
+    ("透纳", "Turner"),
+    ("康定斯基", "Kandinsky"),
+    ("克里姆特", "Klimt"),
+    ("毕加索", "Picasso"),
+    ("拉斐尔", "Raphael"),
+    ("米勒", "Millet"),
+    ("库尔贝", "Courbet"),
+    ("康斯特布尔", "Constable"),
+    ("萨金特", "Sargent"),
+    ("霍珀", "Hopper"),
+    ("勃鲁盖尔", "Bruegel"),
+    ("鲁本斯", "Rubens"),
+    ("戈雅", "Goya"),
+    ("卡拉瓦乔", "Caravaggio"),
+    ("马蒂斯", "Matisse"),
+    ("海景", "seascape ocean"),
+    ("日落", "sunset"),
+    ("雪景", "winter snow"),
+    ("秋景", "autumn forest"),
+    ("花卉", "flowers still life"),
+    ("静物", "still life"),
+    ("风景", "landscape"),
+    ("油画", "oil painting"),
+)
+
+
+def _contains_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in str(text or ""))
+
+
+def _translate_query_to_english(
+    query: str,
+    api_channels: Optional[Sequence[Dict[str, Any]]] = None,
+    timeout: float = 8.0,
+) -> str:
+    """将用户输入的中文油画名/画家名精准转为英文博物馆检索关键词（优先 Gemini，自动回退内置词典）。"""
+    q = str(query or "").strip()
+    if not q or not _contains_cjk(q):
+        return q
+
+    # 1) 若命中内置词典，先构造高置信度映射；若整句完全被词典覆盖则零延迟返回
+    dict_hits: List[str] = []
+    remaining = q
+    for zh, en in _ZH_TO_EN_ART_DICT:
+        if zh in remaining:
+            dict_hits.append(en)
+            remaining = remaining.replace(zh, " ")
+    if dict_hits and not _contains_cjk(remaining):
+        # 去重拼接
+        tokens = list(dict.fromkeys(" ".join(dict_hits).split()))
+        return " ".join(tokens)
+
+    # 2) 复用免费 Gemini 渠道翻译任意中文画名/画家
+    if api_channels:
+        prompt = (
+            "请把下面的中文油画名或画家名翻译成最适合欧美博物馆英文 API 搜索的简短英文关键词"
+            "（只返回英文关键词本身，不要解释、不要引号、不超过 6 个词）：\n"
+            f"{q}"
+        )
+        for ch in api_channels:
+            api_url = str(ch.get("api_url") or "").strip()
+            api_key = str(ch.get("api_key") or "").strip()
+            model_name = str(ch.get("model_name") or "").strip()
+            if not api_url or not model_name or api_key in ("", "YOUR_GEMINI_API_KEY"):
+                continue
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            try:
+                resp = requests.post(
+                    api_url,
+                    headers=headers,
+                    json={"model": model_name, "messages": [{"role": "user", "content": prompt}], "temperature": 0.1},
+                    timeout=timeout,
+                )
+                if resp.status_code == 200:
+                    raw = resp.json()["choices"][0]["message"]["content"].strip()
+                    clean = re.sub(r"[\"'`《》\r\n]+", " ", raw).strip()
+                    if clean and not _contains_cjk(clean):
+                        return clean[:64]
+            except Exception:
+                continue
+
+    if dict_hits:
+        return " ".join(list(dict.fromkeys(" ".join(dict_hits).split())))
+    return q
+
+
+def _search_aic_oil_paintings(
+    query_en: str,
+    existing_ids: set[str],
+    disliked_ids: set[str],
+    limit: int = 3,
+    page: int = 1,
+    strict_oil: bool = True,
+    api_channels: Optional[Sequence[Dict[str, Any]]] = None,
+    cache_dir: Optional[Path] = None,
+    genre_hint: str = "landscape",
+) -> List[Dict[str, Any]]:
+    """从芝加哥艺术博物馆 (AIC) 检索公有领域油画并下载缓存。"""
+    if cache_dir is None:
+        return []
+    found: List[Dict[str, Any]] = []
+    try:
+        resp = requests.get(
+            "https://api.artic.edu/api/v1/artworks/search",
+            params={
+                "q": query_en,
+                "query[term][is_public_domain]": "true",
+                "fields": "id,title,artist_title,date_display,image_id,medium_display,artwork_type_title",
+                "limit": min(25, max(10, limit * 5)),
+                "page": max(1, int(page)),
+            },
+            headers=MUSEUM_HEADERS,
+            timeout=12.0,
+        )
+        if resp.status_code != 200:
+            return []
+        for row in (resp.json().get("data") or []):
+            if len(found) >= limit:
+                break
+            aid = row.get("id")
+            img_id = str(row.get("image_id") or "").strip()
+            medium = str(row.get("medium_display") or "").lower()
+            art_type = str(row.get("artwork_type_title") or "").lower()
+            if not aid or not img_id:
+                continue
+            if strict_oil:
+                if "oil" not in medium and "canvas" not in medium and "painting" not in art_type:
+                    continue
+            else:
+                if "painting" not in art_type and "oil" not in medium and "canvas" not in medium and "tempera" not in medium:
+                    continue
+            pid = f"aic_{aid}"
+            if pid in existing_ids or pid in disliked_ids:
+                continue
+
+            title_en = str(row.get("title") or "Untitled").strip()
+            artist_en = str(row.get("artist_title") or "佚名画家").strip()
+            year_str = str(row.get("date_display") or "").strip()[:12]
+            tr = _translate_painting_meta_with_gemini(title_en, artist_en, year_str, api_channels or ())
+            if tr:
+                title_zh, artist_zh, desc_zh = tr
+            else:
+                title_zh = f"《{title_en[:24]}》"
+                artist_zh = artist_en[:20]
+                desc_zh = f"{artist_zh}创作于 {year_str or '经典年代'} 的馆藏油画佳作。"
+
+            new_entry: Dict[str, Any] = {
+                "id": pid,
+                "source": "aic",
+                "source_id": int(aid),
+                "image_id": img_id,
+                "title_en": title_en[:80],
+                "artist_en": artist_en[:50],
+                "title_zh": title_zh,
+                "artist_zh": artist_zh,
+                "year": year_str,
+                "museum_zh": "芝加哥艺术博物馆",
+                "genre": genre_hint,
+                "preferred_orientation": "landscape",
+                "description_zh": desc_zh,
+            }
+            p, _ = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+            if p is not None:
+                new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
+                new_entry["is_cached"] = True
+                existing_ids.add(pid)
+                found.append(new_entry)
+    except Exception:
+        pass
+    return found
+
+
+def _search_met_oil_paintings(
+    query_en: str,
+    existing_ids: set[str],
+    disliked_ids: set[str],
+    limit: int = 3,
+    api_channels: Optional[Sequence[Dict[str, Any]]] = None,
+    cache_dir: Optional[Path] = None,
+    genre_hint: str = "classical_modern",
+) -> List[Dict[str, Any]]:
+    """从纽约大都会博物馆 (Met Museum) 检索公有领域油画并下载缓存。"""
+    if cache_dir is None:
+        return []
+    found: List[Dict[str, Any]] = []
+    try:
+        resp = requests.get(
+            "https://collectionapi.metmuseum.org/public/collection/v1/search",
+            params={"hasImages": "true", "medium": "Paintings", "q": query_en},
+            headers=MUSEUM_HEADERS,
+            timeout=12.0,
+        )
+        if resp.status_code != 200:
+            return []
+        obj_ids = resp.json().get("objectIDs") or []
+        # 最多检查前 15 个对象，控制单次搜索延迟
+        for oid in obj_ids[:15]:
+            if len(found) >= limit:
+                break
+            pid = f"met_{oid}"
+            if pid in existing_ids or pid in disliked_ids:
+                continue
+            try:
+                r_obj = requests.get(
+                    f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{oid}",
+                    headers=MUSEUM_HEADERS,
+                    timeout=8.0,
+                )
+                if r_obj.status_code != 200:
+                    continue
+                obj = r_obj.json()
+                if not obj.get("isPublicDomain"):
+                    continue
+                img_url = str(obj.get("primaryImageSmall") or obj.get("primaryImage") or "").strip()
+                if not img_url:
+                    continue
+                medium = str(obj.get("medium") or "").lower()
+                cls_name = str(obj.get("classification") or "").lower()
+                if "oil" not in medium and "canvas" not in medium and "painting" not in cls_name:
+                    continue
+
+                title_en = str(obj.get("title") or "Untitled").strip()
+                artist_en = str(obj.get("artistDisplayName") or "佚名画家").strip() or "佚名画家"
+                year_str = str(obj.get("objectDate") or "").strip()[:12]
+                tr = _translate_painting_meta_with_gemini(title_en, artist_en, year_str, api_channels or ())
+                if tr:
+                    title_zh, artist_zh, desc_zh = tr
+                else:
+                    title_zh = f"《{title_en[:24]}》"
+                    artist_zh = artist_en[:20]
+                    desc_zh = f"{artist_zh}创作于 {year_str or '经典年代'} 的大都会博物馆馆藏油画。"
+
+                new_entry: Dict[str, Any] = {
+                    "id": pid,
+                    "source": "met",
+                    "source_id": int(oid),
+                    "image_url": img_url,
+                    "title_en": title_en[:80],
+                    "artist_en": artist_en[:50],
+                    "title_zh": title_zh,
+                    "artist_zh": artist_zh,
+                    "year": year_str,
+                    "museum_zh": "纽约大都会博物馆",
+                    "genre": genre_hint,
+                    "preferred_orientation": "landscape",
+                    "description_zh": desc_zh,
+                }
+                p, _ = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+                if p is not None:
+                    new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
+                    new_entry["is_cached"] = True
+                    existing_ids.add(pid)
+                    found.append(new_entry)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return found
+
+
+def search_and_fetch_paintings(
+    cache_dir: Path,
+    query: str,
+    limit: int = 3,
+    api_channels: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    按用户输入的油画名称或画家名（支持中文/英文）搜索并拉取公有领域油画到本地缓存：
+    1. 自动匹配已有馆藏（若未下载则立即补下）；
+    2. 自动翻译中文关键词并检索芝加哥艺术博物馆 (AIC) + 纽约大都会博物馆 (Met)；
+    3. 自动跳过用户已 dislike 删除的黑名单作品。
+    """
+    raw_q = str(query or "").strip()
+    if not raw_q:
+        return {"ok": False, "error": "请输入油画名称或画家名（如：星月夜 / 莫奈 睡莲 / 向日葵）"}
+
+    budget = max(1, min(10, int(limit or 3)))
+    prefs = load_painting_preferences(cache_dir)
+    disliked_ids = set(prefs["disliked_ids"])
+    catalog = load_painting_catalog(cache_dir)
+    existing_ids = {str(e["id"]) for e in catalog}
+
+    query_en = _translate_query_to_english(raw_q, api_channels=api_channels)
+    q_tokens = [tok.lower() for tok in re.split(r"[\s·,，、]+", raw_q) if tok.strip()]
+    en_tokens = [tok.lower() for tok in re.split(r"[\s·,，、]+", query_en) if tok.strip()]
+
+    matched_local: List[Dict[str, Any]] = []
+    catalog_dirty = False
+    for entry in catalog:
+        hay = " ".join(
+            str(entry.get(k) or "")
+            for k in ("title_zh", "artist_zh", "title_en", "artist_en", "description_zh", "museum_zh")
+        ).lower()
+        if any(t in hay for t in q_tokens) or (en_tokens and all(t in hay for t in en_tokens[:2])):
+            if not entry.get("is_cached"):
+                p, _ = ensure_painting_downloaded(entry, cache_dir=cache_dir)
+                if p is not None:
+                    entry["is_cached"] = True
+                    catalog_dirty = True
+            if entry.get("is_cached"):
+                matched_local.append(entry)
+
+    fetched: List[Dict[str, Any]] = []
+    # 先搜 AIC（高清 IIIF 稳定且快）
+    aic_hits = _search_aic_oil_paintings(
+        query_en=query_en,
+        existing_ids=existing_ids,
+        disliked_ids=disliked_ids,
+        limit=budget,
+        page=1,
+        strict_oil=False,
+        api_channels=api_channels,
+        cache_dir=cache_dir,
+    )
+    fetched.extend(aic_hits)
+
+    # 若 AIC 数量不足，再补搜 Met Museum
+    if len(fetched) < budget:
+        met_hits = _search_met_oil_paintings(
+            query_en=query_en,
+            existing_ids=existing_ids,
+            disliked_ids=disliked_ids,
+            limit=budget - len(fetched),
+            api_channels=api_channels,
+            cache_dir=cache_dir,
+        )
+        fetched.extend(met_hits)
+
+    if fetched:
+        catalog.extend(fetched)
+        catalog_dirty = True
+
+    if catalog_dirty:
+        _save_catalog_entries(cache_dir, catalog)
+
+    def _brief(e: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": e["id"],
+            "title_zh": e.get("title_zh", ""),
+            "artist_zh": e.get("artist_zh", ""),
+            "year": e.get("year", ""),
+            "museum_zh": e.get("museum_zh", ""),
+            "description_zh": e.get("description_zh", ""),
+            "liked": bool(e.get("liked")),
+            "orientation": e.get("orientation") or e.get("preferred_orientation", "landscape"),
+        }
+
+    all_hits = [_brief(e) for e in fetched] + [_brief(e) for e in matched_local]
+    cached_count = sum(1 for e in catalog if Path(cache_dir / f"{e['id']}.jpg").is_file())
+    return {
+        "ok": True,
+        "query": raw_q,
+        "search_query_en": query_en,
+        "fetched_count": len(fetched),
+        "matched_local_count": len(matched_local),
+        "fetched": [_brief(e) for e in fetched],
+        "matched_local": [_brief(e) for e in matched_local[:5]],
+        "items": all_hits[:10],
+        "cached_total": cached_count,
+        "catalog_total": len(catalog),
+    }
+
+
 def sync_paintings_cache(
     cache_dir: Path,
     limit: int = 8,
     genre: str = "all",
     discover_new: bool = False,
+    force_discover: bool = False,
     api_channels: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     批量拉取并缓存世界油画到本地 /data/paintings_cache/。
-    - 优先补齐内置 21 幅精选油画中尚未缓存的作品；
-    - 若 discover_new=True 且内置已缓存满，则向 AIC 开放 API 动态发现新的公有领域油画。
+    - 默认补齐内置精选油画中尚未缓存的作品；
+    - 当 force_discover=True（如点击「发现更多馆藏油画」或 NAS 每日定时拉新）时，
+      直接向芝加哥/大都会博物馆开放 API 拉取全新 CC0 油画并自动生成中文导览；
+    - 全程自动跳过用户已 dislike 删除的黑名单作品。
     """
+    prefs = load_painting_preferences(cache_dir)
+    disliked_ids = set(prefs["disliked_ids"])
     catalog = load_painting_catalog(cache_dir)
     genre_clean = str(genre or "all").strip().lower()
-
-    targets = [
-        e for e in catalog
-        if not e.get("is_cached") and (genre_clean == "all" or e.get("genre") == genre_clean)
-    ]
 
     downloaded: List[str] = []
     failed: List[Dict[str, str]] = []
     budget = max(1, min(25, int(limit or 8)))
 
-    for entry in targets[:budget]:
-        path, err = ensure_painting_downloaded(entry, cache_dir=cache_dir)
-        if path is not None:
-            entry["is_cached"] = True
-            downloaded.append(entry["id"])
-        else:
-            failed.append({"id": entry["id"], "title": entry.get("title_zh", ""), "error": err})
+    if not force_discover:
+        targets = [
+            e for e in catalog
+            if not e.get("is_cached") and (genre_clean == "all" or e.get("genre") == genre_clean)
+        ]
+        for entry in targets[:budget]:
+            path, err = ensure_painting_downloaded(entry, cache_dir=cache_dir)
+            if path is not None:
+                entry["is_cached"] = True
+                downloaded.append(entry["id"])
+            else:
+                failed.append({"id": entry["id"], "title": entry.get("title_zh", ""), "error": err})
 
     discovered = 0
-    if discover_new and len(downloaded) < budget:
+    if (discover_new or force_discover) and len(downloaded) < budget:
         remain = budget - len(downloaded)
         existing_ids = {str(e["id"]) for e in catalog}
-        try:
-            page = random.randint(1, 12)
-            resp = requests.get(
-                "https://api.artic.edu/api/v1/artworks/search",
-                params={
-                    "q": "oil on canvas landscape impressionism",
-                    "query[term][is_public_domain]": "true",
-                    "fields": "id,title,artist_title,date_display,image_id,medium_display",
-                    "limit": min(20, remain * 3),
-                    "page": page,
-                },
-                headers=MUSEUM_HEADERS,
-                timeout=12.0,
-            )
-            if resp.status_code == 200:
-                for row in (resp.json().get("data") or []):
-                    if discovered >= remain:
-                        break
-                    aid = row.get("id")
-                    img_id = str(row.get("image_id") or "").strip()
-                    medium = str(row.get("medium_display") or "").lower()
-                    if not aid or not img_id or ("oil" not in medium and "canvas" not in medium):
-                        continue
-                    pid = f"aic_{aid}"
-                    if pid in existing_ids:
-                        continue
-                    title_en = str(row.get("title") or "Untitled").strip()
-                    artist_en = str(row.get("artist_title") or "佚名画家").strip()
-                    year_str = str(row.get("date_display") or "").strip()[:12]
-                    tr = _translate_painting_meta_with_gemini(title_en, artist_en, year_str, api_channels or ())
-                    if tr:
-                        title_zh, artist_zh, desc_zh = tr
-                    else:
-                        title_zh = f"《{title_en[:24]}》"
-                        artist_zh = artist_en[:20]
-                        desc_zh = f"{artist_zh}创作于 {year_str or '经典年代'} 的馆藏布面油画佳作。"
+        theme_q, theme_genre = random.choice(_DISCOVERY_THEMES)
+        if genre_clean != "all":
+            theme_genre = genre_clean
+        page = random.randint(1, 20)
+        new_aic = _search_aic_oil_paintings(
+            query_en=theme_q,
+            existing_ids=existing_ids,
+            disliked_ids=disliked_ids,
+            limit=remain,
+            page=page,
+            strict_oil=True,
+            api_channels=api_channels,
+            cache_dir=cache_dir,
+            genre_hint=theme_genre,
+        )
+        for item in new_aic:
+            catalog.append(item)
+            downloaded.append(item["id"])
+            discovered += 1
 
-                    new_entry: Dict[str, Any] = {
-                        "id": pid,
-                        "source": "aic",
-                        "source_id": int(aid),
-                        "image_id": img_id,
-                        "title_zh": title_zh,
-                        "artist_zh": artist_zh,
-                        "year": year_str,
-                        "museum_zh": "芝加哥艺术博物馆",
-                        "genre": "landscape",
-                        "preferred_orientation": "landscape",
-                        "description_zh": desc_zh,
-                    }
-                    p, err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
-                    if p is not None:
-                        new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
-                        new_entry["is_cached"] = True
-                        catalog.append(new_entry)
-                        existing_ids.add(pid)
-                        downloaded.append(pid)
-                        discovered += 1
-        except Exception:
-            pass
+        # 若 AIC 当前页命中不足，补搜 Met Museum
+        if discovered < remain:
+            new_met = _search_met_oil_paintings(
+                query_en=theme_q.replace("oil on canvas ", ""),
+                existing_ids=existing_ids,
+                disliked_ids=disliked_ids,
+                limit=remain - discovered,
+                api_channels=api_channels,
+                cache_dir=cache_dir,
+                genre_hint=theme_genre,
+            )
+            for item in new_met:
+                catalog.append(item)
+                downloaded.append(item["id"])
+                discovered += 1
 
     _save_catalog_entries(cache_dir, catalog)
+    if downloaded:
+        prefs["last_auto_sync_date"] = dt.date.today().isoformat()
+        save_painting_preferences(cache_dir, prefs)
+
     cached_count = sum(1 for e in catalog if Path(cache_dir / f"{e['id']}.jpg").is_file())
     return {
         "ok": True,
@@ -938,6 +1527,8 @@ def sync_paintings_cache(
         "failed": failed[:5],
         "cached_total": cached_count,
         "catalog_total": len(catalog),
+        "liked_total": len(prefs["liked_ids"]),
+        "disliked_total": len(prefs["disliked_ids"]),
     }
 
 
@@ -956,6 +1547,7 @@ def painting_entry_to_render_item(entry: Dict[str, Any], local_path: Path) -> Di
         "photo_id": f"oil_{entry['id']}",
         "painting_id": str(entry["id"]),
         "is_painting": True,
+        "liked": bool(entry.get("liked")),
         "path": str(local_path),
         "date": left_meta,         # 直接复用底部左栏（原日期位）展示「《画名》· 画家」
         "date_raw_label": left_meta,
@@ -983,8 +1575,10 @@ def pick_paintings_for_display(
     allow_download: bool = True,
 ) -> List[Dict[str, Any]]:
     """
-    挑选最适合当前摆放方向（横屏优先横构图油画，竖屏优先竖构图油画）与流派的世界油画，
-    自动按需拉取缓存并返回可供 render_e6_indexed 渲染的条目列表。
+    挑选最适合当前摆放方向（横屏优先横构图油画，竖屏优先竖构图油画）与流派的世界油画：
+    - 已标记「喜欢 (liked)」的画作在同方向本地缓存中享有更高优先权重；
+    - 自动跳过已 dislike 删除的作品与最近已看队列；
+    - 自动按需拉取缓存并返回可供 render_e6_indexed 渲染的条目列表。
     """
     r = rng if rng is not None else random.Random()
     catalog = load_painting_catalog(cache_dir)
@@ -1003,15 +1597,17 @@ def pick_paintings_for_display(
     if not fresh:
         fresh = list(pool)
 
-    # 优先：1) 构图方向与当前屏幕一致；2) 已本地缓存（秒出图）
+    # 优先：1) 构图方向一致 + 已缓存（其中 liked 优先）；2) 同方向待下载；3) 其他方向已缓存；4) 其他方向待下载
     def _bucket_sort(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        same_cached = [e for e in entries if e.get("preferred_orientation") == orientation and e.get("is_cached")]
+        same_liked = [e for e in entries if e.get("preferred_orientation") == orientation and e.get("is_cached") and e.get("liked")]
+        same_cached = [e for e in entries if e.get("preferred_orientation") == orientation and e.get("is_cached") and not e.get("liked")]
         same_remote = [e for e in entries if e.get("preferred_orientation") == orientation and not e.get("is_cached")]
-        other_cached = [e for e in entries if e.get("preferred_orientation") != orientation and e.get("is_cached")]
+        other_liked = [e for e in entries if e.get("preferred_orientation") != orientation and e.get("is_cached") and e.get("liked")]
+        other_cached = [e for e in entries if e.get("preferred_orientation") != orientation and e.get("is_cached") and not e.get("liked")]
         other_remote = [e for e in entries if e.get("preferred_orientation") != orientation and not e.get("is_cached")]
-        for b in (same_cached, same_remote, other_cached, other_remote):
+        for b in (same_liked, same_cached, same_remote, other_liked, other_cached, other_remote):
             r.shuffle(b)
-        return same_cached + same_remote + other_cached + other_remote
+        return same_liked + same_cached + same_remote + other_liked + other_cached + other_remote
 
     ordered = _bucket_sort(fresh)
     picked_items: List[Dict[str, Any]] = []
@@ -1037,6 +1633,7 @@ def pick_paintings_for_display(
 
 
 def get_paintings_status(cache_dir: Path) -> Dict[str, Any]:
+    prefs = load_painting_preferences(cache_dir)
     catalog = load_painting_catalog(cache_dir)
     cached = [e for e in catalog if e.get("is_cached")]
     by_genre: Dict[str, int] = {}
@@ -1046,6 +1643,9 @@ def get_paintings_status(cache_dir: Path) -> Dict[str, Any]:
     return {
         "catalog_total": len(catalog),
         "cached_total": len(cached),
+        "liked_total": len(prefs["liked_ids"]),
+        "disliked_total": len(prefs["disliked_ids"]),
+        "last_auto_sync_date": prefs.get("last_auto_sync_date", ""),
         "by_genre": by_genre,
         "sample_cached": [
             {
@@ -1054,8 +1654,73 @@ def get_paintings_status(cache_dir: Path) -> Dict[str, Any]:
                 "artist_zh": e.get("artist_zh", ""),
                 "year": e.get("year", ""),
                 "museum_zh": e.get("museum_zh", ""),
+                "liked": bool(e.get("liked")),
                 "orientation": e.get("orientation") or e.get("preferred_orientation", "landscape"),
             }
             for e in cached[:8]
         ],
     }
+
+
+def _cli_main() -> int:
+    """容器/NAS 定时任务入口（inktime-paintings-sync）：支持每日自动拉新油画与按名搜索拉取。"""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="InkTime 世界油画馆藏同步与搜索工具（适配 NAS 每日 Cron）")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_sync = sub.add_parser("sync", help="拉取并缓存世界油画（支持每日自动发现新画）")
+    p_sync.add_argument("--limit", type=int, default=3, help="本次拉取数量上限（默认 3）")
+    p_sync.add_argument("--genre", default="all", help="流派筛选（默认 all）")
+    p_sync.add_argument("--discover", action="store_true", help="直接从博物馆 API 发现并拉取全新油画")
+    p_sync.add_argument("--cache-dir", default="", help="可选覆盖缓存目录")
+
+    p_search = sub.add_parser("search", help="按中文或英文油画名/画家名搜索并拉取")
+    p_search.add_argument("query", help="油画名称或画家名（如：星月夜 / 莫奈 睡莲）")
+    p_search.add_argument("--limit", type=int, default=3, help="最多拉取几幅（默认 3）")
+    p_search.add_argument("--cache-dir", default="", help="可选覆盖缓存目录")
+
+    args = parser.parse_args()
+    cmd = args.cmd or "sync"
+
+    # 读取服务端 config.py 中的数据目录与 Gemini 渠道
+    api_channels: Sequence[Dict[str, Any]] = ()
+    default_cache = Path("./output").parent / "paintings_cache"
+    try:
+        import config as _cfg  # type: ignore
+
+        out_dir = Path(getattr(_cfg, "BIN_OUTPUT_DIR", "./output")).resolve()
+        default_cache = out_dir.parent / "paintings_cache"
+        api_channels = getattr(_cfg, "API_CHANNELS", ()) or ()
+    except Exception:
+        pass
+
+    cache_dir = Path(getattr(args, "cache_dir", "") or default_cache)
+
+    if cmd == "search":
+        res = search_and_fetch_paintings(
+            cache_dir=cache_dir,
+            query=args.query,
+            limit=args.limit,
+            api_channels=api_channels,
+        )
+    else:
+        discover_flag = bool(getattr(args, "discover", True))
+        limit_val = int(getattr(args, "limit", 3))
+        genre_val = str(getattr(args, "genre", "all"))
+        res = sync_paintings_cache(
+            cache_dir=cache_dir,
+            limit=limit_val,
+            genre=genre_val,
+            discover_new=discover_flag,
+            force_discover=discover_flag,
+            api_channels=api_channels,
+        )
+
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())
+

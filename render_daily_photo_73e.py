@@ -1672,6 +1672,149 @@ def render_random_painting_on_demand(
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         "mode": "painting",
         "is_painting": True,
+        "liked": bool(chosen.get("liked")),
+        "photo_id": chosen["photo_id"],
+        "painting_id": chosen.get("painting_id", ""),
+        "title_zh": chosen.get("title_zh", ""),
+        "artist_zh": chosen.get("artist_zh", ""),
+        "year": chosen.get("year", ""),
+        "museum_zh": chosen.get("museum_zh", ""),
+        "genre": chosen.get("genre", ""),
+        "date": chosen["date"],
+        "md": "",
+        "memory": chosen["memory"],
+        "city": chosen.get("city", ""),
+        "side": chosen.get("side", ""),
+        "orientations": target_orientations,
+        "palette_mode": target_palette,
+        "text_render_mode": target_text_mode,
+        "art": art_meta_last,
+        "weather_badge": "",
+        "files": files_meta,
+    }
+    meta_path = target_out_base / "random_meta.json"
+    _atomic_write_bytes(meta_path, json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
+    return meta
+
+
+def render_specific_painting_on_demand(
+    painting_id: str,
+    orientations: Optional[Sequence[str]] = None,
+    palette_mode: Optional[str] = None,
+    output_root: Optional[Path] = None,
+    paintings_cache_dir: Optional[Path] = None,
+    font_path: Optional[Path] = None,
+    text_mode: Optional[str] = None,
+    text_threshold: Optional[int] = None,
+    supersample_scale: Optional[int] = None,
+    typography: Optional[TypographyConfig] = None,
+    creative_settings: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """按指定 painting_id 立即渲染横/竖双方向 E6 产物到 73e/<orient>/random.{bin,png} 与 random_meta.json。"""
+    from oil_painting_gallery import (
+        ensure_painting_downloaded,
+        load_painting_catalog,
+        painting_entry_to_render_item,
+    )
+
+    rc = get_runtime_config()
+    target_orientations = list(orientations) if orientations else rc["render_orientations"]
+    target_palette = palette_mode or rc["palette_mode"]
+    target_out_root = output_root or rc["bin_output_dir"]
+    target_out_base = target_out_root / "73e"
+    target_paintings_cache = (
+        paintings_cache_dir
+        if paintings_cache_dir is not None
+        else (target_out_root.parent / "paintings_cache" if output_root is not None else rc["paintings_cache_dir"])
+    )
+    target_font = font_path if font_path is not None else rc["font_path"]
+    target_text_mode = text_mode or rc["text_render_mode"]
+    target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
+    target_ss = supersample_scale if supersample_scale is not None else rc["text_supersample_scale"]
+    target_typo = typography if typography is not None else (
+        rc["typography"]
+        if (rc["text_render_mode"] != "legacy" or rc.get("ui_typography_active") or getattr(cfg, "E6_TYPOGRAPHY", None))
+        else None
+    )
+    target_creative = (
+        normalize_creative_settings(creative_settings)
+        if creative_settings is not None
+        else dict(rc["creative_settings"])
+    )
+
+    pid_clean = str(painting_id or "").strip()
+    if pid_clean.startswith("oil_"):
+        pid_clean = pid_clean[4:]
+
+    catalog = load_painting_catalog(target_paintings_cache)
+    entry = next((e for e in catalog if e["id"] == pid_clean), None)
+    if entry is None:
+        raise RuntimeError(f"未找到指定油画：{pid_clean}（可能已被删除）")
+
+    local_path = Path(entry["local_path"])
+    if not local_path.is_file():
+        p, err = ensure_painting_downloaded(entry, cache_dir=target_paintings_cache)
+        if p is None:
+            raise RuntimeError(f"下载油画失败：{err}")
+        local_path = p
+
+    chosen = painting_entry_to_render_item(entry, local_path)
+    tr = TextRenderer(FontRegistry(rc["font_dirs"]))
+    target_out_base.mkdir(parents=True, exist_ok=True)
+
+    files_meta: Dict[str, Any] = {}
+    art_meta_last: Dict[str, Any] = {}
+    for orient in target_orientations:
+        if orient not in VALID_ORIENTATIONS:
+            continue
+        orient_dir = target_out_base / orient
+        orient_dir.mkdir(parents=True, exist_ok=True)
+
+        art_meta_this: Dict[str, Any] = {}
+        indexed_img = render_e6_indexed(
+            chosen,
+            orientation=orient,
+            palette_mode=target_palette,
+            font_path=target_font,
+            saturation=rc["saturation"],
+            contrast=rc["contrast"],
+            sharpness=rc["sharpness"],
+            crop_mode=rc["crop_mode"],
+            text_threshold=target_text_threshold,
+            text_mode=target_text_mode,
+            supersample_scale=target_ss,
+            typography=target_typo,
+            text_renderer=tr,
+            creative_settings=target_creative,
+            allow_ai_call=False,
+            weather_badge="",
+            art_meta_out=art_meta_this,
+        )
+        if art_meta_this:
+            art_meta_last = dict(art_meta_this)
+        preview_rgb = indexed_to_preview_rgb(indexed_img, palette_mode=target_palette)
+        bin_data = pack_e6_4bpp(indexed_img)
+
+        bin_path = orient_dir / "random.bin"
+        png_path = orient_dir / "random.png"
+        _atomic_write_bytes(bin_path, bin_data)
+        tmp_png = png_path.with_suffix(".png.tmp")
+        preview_rgb.save(tmp_png, format="PNG")
+        os.replace(tmp_png, png_path)
+
+        sha = hashlib.sha256(bin_data).hexdigest()
+        files_meta[orient] = {
+            "bin": f"{orient}/random.bin",
+            "png": f"{orient}/random.png",
+            "size": len(bin_data),
+            "sha256": sha,
+        }
+
+    meta: Dict[str, Any] = {
+        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "mode": "painting",
+        "is_painting": True,
+        "liked": bool(chosen.get("liked")),
         "photo_id": chosen["photo_id"],
         "painting_id": chosen.get("painting_id", ""),
         "title_zh": chosen.get("title_zh", ""),

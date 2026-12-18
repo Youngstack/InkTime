@@ -310,6 +310,32 @@ class TestOilPaintingRenderingAndServer(unittest.TestCase):
                 p_meta = r_rand.get_json()
                 self.assertTrue(p_meta["is_painting"])
                 self.assertEqual(p_meta["painting_id"], "aic_14655")
+
+                # 列表、缩略图、喜欢、指定上屏、不喜欢并删除
+                r_list = tc.get(f"/static/inktime/{key}/73e/paintings/list?filter=all&cached_only=1")
+                self.assertEqual(r_list.status_code, 200)
+                self.assertEqual(len(r_list.get_json()["items"]), 2)
+
+                r_thumb = tc.get(f"/static/inktime/{key}/73e/paintings/thumb/aic_27992.jpg")
+                self.assertEqual(r_thumb.status_code, 200)
+                self.assertEqual(r_thumb.mimetype, "image/jpeg")
+
+                r_like = tc.post(f"/static/inktime/{key}/73e/paintings/like", json={"painting_id": "aic_27992", "liked": True})
+                self.assertEqual(r_like.status_code, 200)
+                self.assertTrue(r_like.get_json()["liked"])
+
+                r_liked_list = tc.get(f"/static/inktime/{key}/73e/paintings/list?filter=liked&cached_only=1")
+                self.assertEqual(len(r_liked_list.get_json()["items"]), 1)
+                self.assertEqual(r_liked_list.get_json()["items"][0]["id"], "aic_27992")
+
+                r_disp = tc.post(f"/static/inktime/{key}/73e/paintings/display", json={"painting_id": "aic_27992"})
+                self.assertEqual(r_disp.status_code, 200)
+                self.assertEqual(r_disp.get_json()["painting_id"], "aic_27992")
+
+                r_dis = tc.post(f"/static/inktime/{key}/73e/paintings/dislike", json={"painting_id": "aic_14655"})
+                self.assertEqual(r_dis.status_code, 200)
+                self.assertTrue(r_dis.get_json()["deleted_file"])
+                self.assertFalse((tmp / "paintings_cache" / "aic_14655.jpg").exists())
             finally:
                 if old_cfg is not None:
                     sys.modules["config"] = old_cfg
@@ -319,6 +345,112 @@ class TestOilPaintingRenderingAndServer(unittest.TestCase):
                     sys.modules["server"] = old_server
                 else:
                     sys.modules.pop("server", None)
+
+
+class TestOilPaintingCurationAndSearch(unittest.TestCase):
+    def test_like_boost_and_dislike_permanent_delete(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache_dir = Path(td) / "paintings_cache"
+            _seed_cached_paintings(cache_dir)
+            # 再额外缓存一幅横构图
+            _make_sample_painting((1000, 660)).save(cache_dir / "aic_16568.jpg", format="JPEG")
+
+            # 标记 aic_16568 为喜欢 -> 同方向优先选中它
+            res_like = opg.set_painting_like(cache_dir, "aic_16568", liked=True)
+            self.assertTrue(res_like["ok"])
+            self.assertTrue(res_like["liked"])
+            picks = opg.pick_paintings_for_display(cache_dir, count=1, orientation="landscape", allow_download=False)
+            self.assertEqual(picks[0]["painting_id"], "aic_16568")
+            self.assertTrue(picks[0]["liked"])
+
+            # 不喜欢 aic_16568 -> 物理删除文件 + 移出喜欢 + 永久屏蔽不出现在 catalog
+            res_del = opg.dislike_and_delete_painting(cache_dir, "aic_16568")
+            self.assertTrue(res_del["ok"])
+            self.assertTrue(res_del["deleted_file"])
+            self.assertFalse((cache_dir / "aic_16568.jpg").exists())
+            ids = {e["id"] for e in opg.load_painting_catalog(cache_dir)}
+            self.assertNotIn("aic_16568", ids)
+
+    def test_chinese_search_and_force_discover_skip_disliked(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache_dir = Path(td) / "paintings_cache"
+            fake_jpg = _jpeg_bytes((960, 640))
+
+            # 先拉黑 aic_99901，确认检索与每日发现都会永久跳过它
+            opg.dislike_and_delete_painting(cache_dir, "aic_99901")
+
+            # 验证中文词典翻译
+            self.assertEqual(opg._translate_query_to_english("星月夜"), "Starry Night Van Gogh")
+            self.assertIn("Monet", opg._translate_query_to_english("莫奈 睡莲"))
+
+            class _Resp:
+                def __init__(self, status_code=200, content=b"", json_data=None):
+                    self.status_code = status_code
+                    self.content = content
+                    self._json = json_data or {}
+
+                def json(self):
+                    return self._json
+
+            def _fake_get(url, *args, **kwargs):
+                if "api.artic.edu/api/v1/artworks/search" in url:
+                    return _Resp(
+                        200,
+                        json_data={
+                            "data": [
+                                {
+                                    "id": 99901,
+                                    "title": "Blocked Painting",
+                                    "artist_title": "Test",
+                                    "date_display": "1889",
+                                    "image_id": "img-blocked",
+                                    "medium_display": "Oil on canvas",
+                                    "artwork_type_title": "Painting",
+                                },
+                                {
+                                    "id": 99902,
+                                    "title": "Starry Night Over the Rhone",
+                                    "artist_title": "Vincent van Gogh",
+                                    "date_display": "1888",
+                                    "image_id": "img-starry",
+                                    "medium_display": "Oil on canvas",
+                                    "artwork_type_title": "Painting",
+                                },
+                            ]
+                        },
+                    )
+                if "collectionapi.metmuseum.org/public/collection/v1/search" in url:
+                    return _Resp(200, json_data={"objectIDs": [88801]})
+                if "collectionapi.metmuseum.org/public/collection/v1/objects/88801" in url:
+                    return _Resp(
+                        200,
+                        json_data={
+                            "isPublicDomain": True,
+                            "primaryImageSmall": "https://images.metmuseum.org/88801.jpg",
+                            "medium": "Oil on canvas",
+                            "classification": "Paintings",
+                            "title": "Sunflowers Study",
+                            "artistDisplayName": "Vincent van Gogh",
+                            "objectDate": "1887",
+                        },
+                    )
+                return _Resp(200, content=fake_jpg)
+
+            with mock.patch("oil_painting_gallery.requests.get", side_effect=_fake_get):
+                # 1) 中文按名搜索：应跳过被拉黑的 aic_99901，成功拉回 AIC 99902 与 Met 88801
+                sres = opg.search_and_fetch_paintings(cache_dir, query="星月夜", limit=2)
+                self.assertTrue(sres["ok"])
+                self.assertEqual(sres["search_query_en"], "Starry Night Van Gogh")
+                fetched_ids = [x["id"] for x in sres["fetched"]]
+                self.assertNotIn("aic_99901", fetched_ids)
+                self.assertIn("aic_99902", fetched_ids)
+                self.assertIn("met_88801", fetched_ids)
+                self.assertTrue((cache_dir / "aic_99902.jpg").is_file())
+                self.assertTrue((cache_dir / "met_88801.jpg").is_file())
+
+                # 2) force_discover=True：即使内置 21 幅未拉完，也直接尝试发现新画
+                dres = opg.sync_paintings_cache(cache_dir, limit=2, discover_new=True, force_discover=True)
+                self.assertTrue(dres["ok"])
 
 
 class _PaintingMockHandler(http.server.SimpleHTTPRequestHandler):
@@ -341,6 +473,23 @@ class _PaintingMockHandler(http.server.SimpleHTTPRequestHandler):
         prefix = f"/static/inktime/{self.key}/73e"
         if self.path == f"{prefix}/paintings/status":
             self._send_json(200, {"ok": True, **opg.get_paintings_status(self.cache_dir)})
+            return
+        if self.path.startswith(f"{prefix}/paintings/list"):
+            items = opg.list_paintings(self.cache_dir, filter_mode="liked" if "filter=liked" in self.path else "all")
+            self._send_json(200, {"ok": True, "items": items, **opg.get_paintings_status(self.cache_dir)})
+            return
+        if self.path.startswith(f"{prefix}/paintings/thumb/"):
+            pid = self.path.rsplit("/", 1)[-1].removesuffix(".jpg")
+            tp = opg.get_or_create_painting_thumb(self.cache_dir, pid)
+            if tp and tp.is_file():
+                raw = tp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_error(404)
             return
         if self.path.startswith(f"{prefix}/paintings/preview.png"):
             bio = io.BytesIO()
@@ -370,6 +519,35 @@ class _PaintingMockHandler(http.server.SimpleHTTPRequestHandler):
                 allow_download=False,
             )
             self._send_json(200, meta)
+            return
+        if self.path == f"{prefix}/paintings/display":
+            meta = rdp.render_specific_painting_on_demand(
+                painting_id=body.get("painting_id") or "",
+                output_root=self.out_root,
+                paintings_cache_dir=self.cache_dir,
+                creative_settings={"framing_mode": body.get("framing_mode") or "smart_mat"},
+            )
+            self._send_json(200, meta)
+            return
+        if self.path == f"{prefix}/paintings/like":
+            self._send_json(200, opg.set_painting_like(self.cache_dir, body.get("painting_id", ""), bool(body.get("liked", True))))
+            return
+        if self.path == f"{prefix}/paintings/dislike":
+            self._send_json(200, opg.dislike_and_delete_painting(self.cache_dir, body.get("painting_id", "")))
+            return
+        if self.path == f"{prefix}/paintings/search":
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "query": body.get("query", ""),
+                    "search_query_en": "Starry Night Van Gogh",
+                    "fetched_count": 0,
+                    "matched_local_count": 1,
+                    "fetched": [],
+                    "matched_local": [{"id": "aic_27992", "title_zh": "《大碗岛的星期天下午》"}],
+                },
+            )
             return
         if self.path == f"{prefix}/paintings/sync":
             self._send_json(200, {"ok": True, "downloaded": 0, "cached_total": 2, "catalog_total": 21})
@@ -431,18 +609,49 @@ class TestWebPanelRedesignAndPaintings(unittest.TestCase):
         r_home = self.client.get("/")
         self.assertEqual(r_home.status_code, 200)
         html_txt = r_home.data.decode("utf-8")
-        for label in ("画面与遥控", "画廊与视觉", "相册与同步", "设备与系统", "世界油画展", "换一幅世界油画", "构图与装裱方式"):
+        for label in (
+            "画面与遥控",
+            "画廊与视觉",
+            "相册与同步",
+            "设备与系统",
+            "世界油画展",
+            "换一幅世界油画",
+            "构图与装裱方式",
+            "搜索并拉取油画",
+            "我喜欢的",
+            "不喜欢并删除",
+        ):
             self.assertIn(label, html_txt)
 
         r_st = self.client.get("/api/paintings/status")
         self.assertEqual(r_st.status_code, 200)
         self.assertEqual(r_st.get_json()["cached_total"], 2)
 
+        r_list = self.client.get("/api/paintings/list?filter=all&cached_only=1")
+        self.assertEqual(r_list.status_code, 200)
+        self.assertEqual(len(r_list.get_json()["items"]), 2)
+
+        r_thumb = self.client.get("/api/paintings/thumb/aic_27992.jpg")
+        self.assertEqual(r_thumb.status_code, 200)
+        self.assertEqual(r_thumb.mimetype, "image/jpeg")
+
+        r_like = self.client.post("/api/paintings/like", json={"painting_id": "aic_27992", "liked": True})
+        self.assertEqual(r_like.status_code, 200)
+        self.assertTrue(r_like.get_json()["liked"])
+
+        r_search = self.client.post("/api/paintings/search", json={"query": "星月夜", "limit": 3})
+        self.assertEqual(r_search.status_code, 200)
+        self.assertTrue(r_search.get_json()["ok"])
+
+        r_disp = self.client.post("/api/paintings/display", json={"painting_id": "aic_27992"})
+        self.assertEqual(r_disp.status_code, 200)
+        self.assertEqual(r_disp.get_json()["painting_id"], "aic_27992")
+
         r_prev = self.client.get("/api/paintings/preview.png?framing_mode=smart_mat")
         self.assertEqual(r_prev.status_code, 200)
         self.assertEqual(r_prev.mimetype, "image/png")
 
-        r_sync = self.client.post("/api/paintings/sync", json={"limit": 4})
+        r_sync = self.client.post("/api/paintings/sync", json={"limit": 4, "discover_new": True})
         self.assertEqual(r_sync.status_code, 200)
         self.assertTrue(r_sync.get_json()["ok"])
 
@@ -458,6 +667,11 @@ class TestWebPanelRedesignAndPaintings(unittest.TestCase):
         self.assertEqual(r_tog.status_code, 200)
         self.assertEqual(r_tog.get_json()["orientation"], "portrait")
         self.assertEqual(r_tog.get_json()["photo_id"], pid)
+
+        # 不喜欢并删除 -> 物理删除
+        r_del = self.client.post("/api/paintings/dislike", json={"painting_id": "aic_14655"})
+        self.assertEqual(r_del.status_code, 200)
+        self.assertTrue(r_del.get_json()["deleted_file"])
 
 
 if __name__ == "__main__":

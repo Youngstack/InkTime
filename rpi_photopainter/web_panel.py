@@ -378,6 +378,69 @@ PANEL_HTML = """<!DOCTYPE html>
       background: var(--gold-soft); border-color: rgba(230,186,102,0.55); color: #fff0cb;
     }
 
+    .home-oil-feedback {
+      display: none; gap: 8px; margin-top: 10px;
+      grid-template-columns: 1fr 1.2fr;
+    }
+    .home-oil-feedback.visible { display: grid; }
+    button.btn.liked {
+      background: rgba(240,106,106,0.22); border-color: rgba(240,106,106,0.58); color: #ffd9de;
+    }
+    .oil-search-bar {
+      display: flex; gap: 8px; margin-bottom: 10px;
+    }
+    .oil-search-bar input {
+      flex: 1; padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--line-strong); background: var(--input);
+      color: var(--text); font-size: 13.5px; outline: none;
+    }
+    .oil-search-bar input:focus {
+      border-color: rgba(230,186,102,0.65); box-shadow: 0 0 0 3px rgba(230,186,102,0.12);
+    }
+    .oil-gallery-toolbar {
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 10px; margin: 14px 0 12px;
+      padding-top: 14px; border-top: 1px solid var(--line);
+    }
+    .oil-gallery-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+      gap: 12px;
+    }
+    .oil-card {
+      background: var(--bg-elev); border: 1px solid var(--line); border-radius: 13px;
+      overflow: hidden; display: flex; flex-direction: column;
+      transition: border-color .15s ease, transform .12s ease;
+    }
+    .oil-card:hover { border-color: var(--line-strong); }
+    .oil-card.is-liked { border-color: rgba(240,106,106,0.42); }
+    .oil-thumb-box {
+      position: relative; width: 100%; height: 146px; background: #090c11;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+      cursor: pointer;
+    }
+    .oil-thumb-box img {
+      width: 100%; height: 100%; object-fit: cover; display: block;
+    }
+    .oil-thumb-badge {
+      position: absolute; top: 8px; right: 8px;
+      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(11,14,20,0.78); color: #f6dca3; border: 1px solid rgba(230,186,102,0.4);
+    }
+    .oil-card-body {
+      padding: 11px 12px 12px; display: flex; flex-direction: column; flex: 1;
+    }
+    .oil-card-title { font-size: 13.5px; font-weight: 700; color: var(--text); line-height: 1.35; }
+    .oil-card-meta { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+    .oil-card-desc {
+      font-size: 11.5px; color: var(--muted-2); margin-top: 6px; line-height: 1.45;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      flex: 1;
+    }
+    .oil-card-actions {
+      display: grid; grid-template-columns: 1fr 1fr 0.9fr; gap: 6px; margin-top: 10px;
+    }
+    .oil-card-actions button.btn { padding: 7px 6px; font-size: 12px; border-radius: 8px; }
+
     .toast {
       position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
       background: #1c2536; color: #fff; border: 1px solid rgba(255,255,255,0.18);
@@ -393,7 +456,8 @@ PANEL_HTML = """<!DOCTYPE html>
       .topbar-inner { padding: 10px 12px 0; }
       .main { padding: 14px 12px 60px; }
       .card { padding: 14px; }
-      .btn-grid-2, .form-grid-2, .btn-row-3, .source-pills { grid-template-columns: 1fr; }
+      .btn-grid-2, .form-grid-2, .btn-row-3, .source-pills, .home-oil-feedback { grid-template-columns: 1fr; }
+      .oil-search-bar { flex-direction: column; }
     }
   </style>
 </head>
@@ -441,6 +505,10 @@ PANEL_HTML = """<!DOCTYPE html>
           <div class="caption-box">
             <div class="caption-text" id="photoCaption">尚未刷新照片</div>
             <div class="caption-meta" id="photoMeta"></div>
+            <div class="home-oil-feedback" id="homeOilFeedback">
+              <button type="button" class="btn sm" id="btnHomeLike" onclick="toggleHomePaintingLike()">❤️ 喜欢这幅</button>
+              <button type="button" class="btn sm danger" id="btnHomeDislike" onclick="dislikeHomePaintingAndNext()">👎 不喜欢并删除（换下一幅）</button>
+            </div>
           </div>
           <div class="source-pills" aria-label="内容源快捷切换">
             <button type="button" class="source-pill" id="srcPillPhotos" onclick="quickSwitchSource('photos')">我的个人相册</button>
@@ -543,6 +611,42 @@ PANEL_HTML = """<!DOCTYPE html>
               <button class="btn primary" id="btnOilNextNow" onclick="runPaintingRandom()">换一幅油画</button>
               <button class="btn" id="btnOilSaveOnly" onclick="saveCreative(false)">仅保存</button>
             </div>
+          </div>
+        </div>
+
+        <!-- 按名称搜索拉取 + 喜欢 / 不喜欢即删除 策展画廊 -->
+        <div class="card" style="margin-top:16px;" id="oilCurationCard">
+          <div class="card-head">
+            <h2 class="card-title">搜名画拉取 &amp; 我的油画策展（喜欢 / 不喜欢即删除）</h2>
+            <span class="chip" id="oilPrefSummary">加载中...</span>
+          </div>
+          <p class="card-sub">输入任意中文或英文油画名/画家名，即可从芝加哥与大都会博物馆实时拉取高清公有领域油画并生成中文导览；点 ❤️ 喜欢优先展示，点 🗑️ 不喜欢立即删除且永久不再拉取。</p>
+
+          <div class="oil-search-bar">
+            <input id="oilSearchInput" type="text" placeholder="输入油画名或画家（如：星月夜 / 莫奈 睡莲 / 向日葵 / 透纳 海景）" onkeydown="if(event.key==='Enter') searchPaintings()" />
+            <button class="btn gold" id="btnOilSearch" onclick="searchPaintings()">搜索并拉取油画</button>
+          </div>
+          <div class="sample-tags" style="margin-top:0;">
+            <span class="sample-tag" onclick="searchPaintings('星月夜')">星月夜</span>
+            <span class="sample-tag" onclick="searchPaintings('向日葵')">向日葵</span>
+            <span class="sample-tag" onclick="searchPaintings('莫奈 睡莲')">莫奈 睡莲</span>
+            <span class="sample-tag" onclick="searchPaintings('透纳 海景')">透纳 海景</span>
+            <span class="sample-tag" onclick="searchPaintings('塞尚 圣维克多山')">塞尚 圣维克多山</span>
+            <span class="sample-tag" onclick="searchPaintings('康定斯基')">康定斯基</span>
+          </div>
+
+          <div class="oil-gallery-toolbar">
+            <div class="seg-bar" role="tablist" aria-label="油画筛选">
+              <button type="button" class="seg-btn active" id="oilFilterAll" onclick="loadOilGallery('all')">全部已缓存</button>
+              <button type="button" class="seg-btn" id="oilFilterLiked" onclick="loadOilGallery('liked')">❤️ 我喜欢的</button>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button type="button" class="btn sm" id="btnOilDiscoverInline" onclick="syncPaintings(3, true)">再淘 3 幅新油画</button>
+              <button type="button" class="btn sm ghost" onclick="loadOilGallery()">刷新画廊</button>
+            </div>
+          </div>
+          <div class="oil-gallery-grid" id="oilGalleryGrid">
+            <div class="hint-box" style="grid-column:1 / -1;">正在加载本地油画馆藏...</div>
           </div>
         </div>
       </div>
@@ -864,6 +968,9 @@ PANEL_HTML = """<!DOCTYPE html>
         pollAnalyzeStatus();
         loadPaintingsStatus();
       }
+      if (tabId === 'studio' && __activeSubTab === 'oil') {
+        loadOilGallery();
+      }
     }
 
     function switchSubTab(subId) {
@@ -871,7 +978,7 @@ PANEL_HTML = """<!DOCTYPE html>
       document.querySelectorAll('.seg-btn[data-sub]').forEach(b => b.classList.toggle('active', b.dataset.sub === subId));
       document.querySelectorAll('.sub-pane').forEach(p => p.classList.toggle('active', p.id === 'sub-' + subId));
       try { localStorage.setItem('inktime_subtab', subId); } catch (e) {}
-      if (subId === 'oil') updateOilPreview();
+      if (subId === 'oil') { updateOilPreview(); loadOilGallery(); }
       else if (subId === 'art') updateCreativePreview();
       else if (subId === 'typo') updateTypoPreview();
     }
@@ -887,6 +994,23 @@ PANEL_HTML = """<!DOCTYPE html>
     function setButtonsDisabled(disabled) {
       document.querySelectorAll('#btnPaintingRandom,#btnRandom,#btnToggleOrient,#btnNext,#btnRefresh,#btnRotate180,#btnRtcSync,#btnClear,#btnOilNextNow')
         .forEach(b => b.disabled = disabled);
+    }
+
+    let __currentPaintingId = '';
+    let __currentPaintingTitle = '';
+    let __currentPaintingLiked = false;
+
+    function _renderHomeOilFeedback() {
+      const box = document.getElementById('homeOilFeedback');
+      const likeBtn = document.getElementById('btnHomeLike');
+      if (!box || !likeBtn) return;
+      if (__currentPaintingId) {
+        box.classList.add('visible');
+        likeBtn.classList.toggle('liked', __currentPaintingLiked);
+        likeBtn.textContent = __currentPaintingLiked ? '❤️ 已喜欢（点击取消）' : '🤍 喜欢这幅';
+      } else {
+        box.classList.remove('visible');
+      }
     }
 
     // ========== Status & Hardware Telemetry ==========
@@ -914,7 +1038,13 @@ PANEL_HTML = """<!DOCTYPE html>
           if (pm.city) metaParts.push(pm.city);
           srcChip.textContent = '世界名画 · 油画展';
           srcChip.className = 'chip gold';
+          __currentPaintingId = pm.painting_id || (pm.photo_id || '').replace(/^oil_/, '');
+          __currentPaintingTitle = pm.title_zh || pm.date || __currentPaintingId;
+          __currentPaintingLiked = !!pm.liked;
         } else {
+          __currentPaintingId = '';
+          __currentPaintingTitle = '';
+          __currentPaintingLiked = false;
           if (pm.date) metaParts.push('拍摄：' + pm.date);
           if (pm.city) metaParts.push('地点：' + pm.city);
           if (st.last_mode === 'random') {
@@ -929,6 +1059,7 @@ PANEL_HTML = """<!DOCTYPE html>
             srcChip.className = 'chip ok';
           }
         }
+        _renderHomeOilFeedback();
         document.getElementById('photoMeta').textContent = metaParts.join(' · ');
         document.getElementById('lastRefresh').textContent = st.last_refresh_at || '暂无记录';
 
@@ -1313,24 +1444,32 @@ PANEL_HTML = """<!DOCTYPE html>
       };
     }
 
+    let __oilGalleryFilter = 'all';
+
     function renderPaintingsStatus(ps) {
       if (!ps) return;
       const cached = Number(ps.cached_total || 0);
       const total = Number(ps.catalog_total || 21);
+      const liked = Number(ps.liked_total || 0);
+      const disliked = Number(ps.disliked_total || 0);
+      const lastSync = ps.last_auto_sync_date ? (' · 最近同步 ' + ps.last_auto_sync_date) : '';
       const pct = total > 0 ? Math.min(100, Math.round((cached / total) * 100)) : 0;
 
       document.getElementById('oilCacheChip').textContent = '已缓存 ' + cached + ' / ' + total + ' 幅';
       document.getElementById('libOilChip').textContent = cached + ' / ' + total + ' 幅已就绪';
-      document.getElementById('libOilProgress').textContent = '本地已缓存 ' + cached + ' 幅（馆藏清单共 ' + total + ' 幅）';
+      document.getElementById('libOilProgress').textContent =
+        '已缓存 ' + cached + ' 幅 · 喜欢 ' + liked + ' 幅 · 已删 ' + disliked + ' 幅' + lastSync;
       document.getElementById('libOilBar').style.width = pct + '%';
       document.getElementById('kpiPaintings').textContent = cached + ' / ' + total;
+      const prefEl = document.getElementById('oilPrefSummary');
+      if (prefEl) prefEl.textContent = '已喜欢 ' + liked + ' · 已删 ' + disliked;
 
       const wrap = document.getElementById('oilSampleTags');
       wrap.innerHTML = '';
       (ps.sample_cached || []).forEach(it => {
         const tag = document.createElement('span');
         tag.className = 'sample-tag';
-        tag.textContent = (it.title_zh || it.id) + (it.artist_zh ? (' · ' + it.artist_zh) : '');
+        tag.textContent = (it.liked ? '❤️ ' : '') + (it.title_zh || it.id) + (it.artist_zh ? (' · ' + it.artist_zh) : '');
         tag.onclick = () => {
           selectedSamplePaintingId = it.id;
           updateOilPreview();
@@ -1347,21 +1486,248 @@ PANEL_HTML = """<!DOCTYPE html>
       } catch (e) {}
     }
 
+    async function loadOilGallery(filterMode) {
+      if (filterMode) __oilGalleryFilter = filterMode;
+      const fAll = document.getElementById('oilFilterAll');
+      const fLiked = document.getElementById('oilFilterLiked');
+      if (fAll) fAll.classList.toggle('active', __oilGalleryFilter === 'all');
+      if (fLiked) fLiked.classList.toggle('active', __oilGalleryFilter === 'liked');
+      const grid = document.getElementById('oilGalleryGrid');
+      if (!grid) return;
+
+      try {
+        const res = await fetch('/api/paintings/list?filter=' + encodeURIComponent(__oilGalleryFilter) + '&cached_only=1');
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        renderPaintingsStatus(d);
+        if (fAll) fAll.textContent = '全部已缓存 (' + (d.cached_total || 0) + ')';
+        if (fLiked) fLiked.textContent = '❤️ 我喜欢的 (' + (d.liked_total || 0) + ')';
+
+        const items = d.items || [];
+        grid.innerHTML = '';
+        if (!items.length) {
+          const empty = document.createElement('div');
+          empty.className = 'hint-box';
+          empty.style.gridColumn = '1 / -1';
+          empty.textContent = __oilGalleryFilter === 'liked'
+            ? '还没有标记喜欢的油画，去「全部已缓存」里点 ❤️ 收藏，或输入油画名搜索拉取吧。'
+            : '本地尚未缓存油画，点击上方「缓存名画库」或输入油画名（如：星月夜）即可拉取真迹。';
+          grid.appendChild(empty);
+          return;
+        }
+
+        items.forEach(it => {
+          const card = document.createElement('div');
+          card.className = 'oil-card' + (it.liked ? ' is-liked' : '');
+
+          const thumbBox = document.createElement('div');
+          thumbBox.className = 'oil-thumb-box';
+          thumbBox.title = '点击在上方预览装裱效果';
+          thumbBox.onclick = () => {
+            selectedSamplePaintingId = it.id;
+            updateOilPreview();
+            window.scrollTo({top: 0, behavior: 'smooth'});
+          };
+          const img = document.createElement('img');
+          img.loading = 'lazy';
+          img.alt = it.title_zh || it.id;
+          img.src = '/api/paintings/thumb/' + encodeURIComponent(it.id) + '.jpg';
+          thumbBox.appendChild(img);
+          if (it.liked) {
+            const b = document.createElement('span');
+            b.className = 'oil-thumb-badge';
+            b.textContent = '❤️ 喜欢';
+            thumbBox.appendChild(b);
+          }
+
+          const body = document.createElement('div');
+          body.className = 'oil-card-body';
+
+          const titleEl = document.createElement('div');
+          titleEl.className = 'oil-card-title';
+          titleEl.textContent = it.title_zh || it.id;
+
+          const metaEl = document.createElement('div');
+          metaEl.className = 'oil-card-meta';
+          metaEl.textContent = [it.artist_zh, it.year, it.museum_zh].filter(Boolean).join(' · ');
+
+          const descEl = document.createElement('div');
+          descEl.className = 'oil-card-desc';
+          descEl.textContent = it.description_zh || '';
+
+          const actions = document.createElement('div');
+          actions.className = 'oil-card-actions';
+
+          const btnLike = document.createElement('button');
+          btnLike.type = 'button';
+          btnLike.className = 'btn' + (it.liked ? ' liked' : '');
+          btnLike.textContent = it.liked ? '❤️ 已喜欢' : '🤍 喜欢';
+          btnLike.onclick = () => togglePaintingLike(it.id, !it.liked);
+
+          const btnShow = document.createElement('button');
+          btnShow.type = 'button';
+          btnShow.className = 'btn gold';
+          btnShow.textContent = '🖼️ 上屏';
+          btnShow.onclick = () => displayPainting(it.id, it.title_zh || it.id);
+
+          const btnDel = document.createElement('button');
+          btnDel.type = 'button';
+          btnDel.className = 'btn danger';
+          btnDel.textContent = '🗑️ 删';
+          btnDel.title = '不喜欢并永久删除，后续不再拉取';
+          btnDel.onclick = () => dislikePainting(it.id, it.title_zh || it.id);
+
+          actions.appendChild(btnLike);
+          actions.appendChild(btnShow);
+          actions.appendChild(btnDel);
+
+          body.appendChild(titleEl);
+          body.appendChild(metaEl);
+          body.appendChild(descEl);
+          body.appendChild(actions);
+
+          card.appendChild(thumbBox);
+          card.appendChild(body);
+          grid.appendChild(card);
+        });
+      } catch (e) {
+        grid.innerHTML = '<div class="hint-box" style="grid-column:1 / -1;">画廊加载失败：' + e.message + '</div>';
+      }
+    }
+
+    async function togglePaintingLike(paintingId, liked) {
+      try {
+        const res = await fetch('/api/paintings/like', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({painting_id: paintingId, liked: !!liked}),
+        });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        if (__currentPaintingId === d.painting_id) {
+          __currentPaintingLiked = !!d.liked;
+          _renderHomeOilFeedback();
+        }
+        showToast(d.liked ? '❤️ 已加入喜欢列表（轮播将优先展示）' : '已取消喜欢', 2600);
+        loadOilGallery();
+      } catch (e) {
+        showToast('操作失败：' + e.message, 4000);
+      }
+    }
+
+    async function dislikePainting(paintingId, title) {
+      if (!confirm('确认不喜欢「' + (title || paintingId) + '」？\\n将立即删除本地图片并永久屏蔽，后续不再拉取。')) return false;
+      try {
+        const res = await fetch('/api/paintings/dislike', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({painting_id: paintingId}),
+        });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        showToast('已删除并永久屏蔽该油画', 3000);
+        if (selectedSamplePaintingId === paintingId) selectedSamplePaintingId = '';
+        await loadOilGallery();
+        updateOilPreview();
+        return true;
+      } catch (e) {
+        showToast('删除失败：' + e.message, 4200);
+        return false;
+      }
+    }
+
+    async function toggleHomePaintingLike() {
+      if (!__currentPaintingId) return;
+      await togglePaintingLike(__currentPaintingId, !__currentPaintingLiked);
+    }
+
+    async function dislikeHomePaintingAndNext() {
+      if (!__currentPaintingId) return;
+      const ok = await dislikePainting(__currentPaintingId, __currentPaintingTitle);
+      if (ok) {
+        await runPaintingRandom();
+      }
+    }
+
+    async function displayPainting(paintingId, title) {
+      const payload = {
+        painting_id: paintingId,
+        framing_mode: (document.getElementById('creativeFramingMode') || {}).value || 'smart_mat',
+        painting_enhance: (document.getElementById('creativePaintingEnhance') || {}).value || 'medium',
+      };
+      setButtonsDisabled(true);
+      showToast('正在将「' + (title || paintingId) + '」装裱并刷上相框（约 12 秒）...', 22000);
+      try {
+        const res = await fetch('/api/paintings/display', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        showToast('已上屏：' + (title || paintingId), 3500);
+        await loadStatus();
+      } catch (e) {
+        showToast('上屏失败：' + e.message, 4800);
+      } finally {
+        setButtonsDisabled(false);
+      }
+    }
+
+    async function searchPaintings(quickQuery) {
+      const inp = document.getElementById('oilSearchInput');
+      if (typeof quickQuery === 'string' && quickQuery) inp.value = quickQuery;
+      const q = (inp.value || '').trim();
+      if (!q) { showToast('请输入油画名称或画家名', 2600); inp.focus(); return; }
+      const btn = document.getElementById('btnOilSearch');
+      btn.disabled = true;
+      showToast('正在芝加哥与大都会博物馆检索「' + q + '」并拉取高清油画...', 40000);
+      try {
+        const res = await fetch('/api/paintings/search', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({query: q, limit: 3}),
+        });
+        const d = await res.json();
+        if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        const fetchedN = Number(d.fetched_count || 0);
+        const localN = Number(d.matched_local_count || 0);
+        if (fetchedN > 0) {
+          const names = (d.fetched || []).map(x => x.title_zh).filter(Boolean).join('、');
+          showToast('新拉取 ' + fetchedN + ' 幅：' + names, 5500);
+        } else if (localN > 0) {
+          showToast('本地已有 ' + localN + ' 幅相关油画，已在下方画廊展示', 4000);
+        } else {
+          showToast('未在公有领域油画馆藏中检索到「' + q + '」（已检索：' + (d.search_query_en || q) + '）', 5000);
+        }
+        await loadOilGallery('all');
+        if (d.fetched && d.fetched[0]) {
+          selectedSamplePaintingId = d.fetched[0].id;
+          updateOilPreview();
+        }
+      } catch (e) {
+        showToast('检索拉取失败：' + e.message, 5000);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     async function syncPaintings(limit=8, discoverNew=false) {
-      const btns = document.querySelectorAll('#btnOilSyncQuick,#btnSyncCurated,#btnDiscoverPaintings');
+      const btns = document.querySelectorAll('#btnOilSyncQuick,#btnSyncCurated,#btnDiscoverPaintings,#btnOilDiscoverInline');
       btns.forEach(b => b.disabled = true);
-      showToast(discoverNew ? '正在从芝加哥博物馆发现并拉取新油画...' : '正在批量拉取高清世界油画到本地缓存（约 10~30 秒）...', 35000);
+      showToast(discoverNew ? '正在从芝加哥与大都会博物馆发现并拉取全新油画...' : '正在批量拉取高清世界油画到本地缓存（约 10~30 秒）...', 35000);
       try {
         const genre = (document.getElementById('creativePaintingGenre') || {}).value || 'all';
         const res = await fetch('/api/paintings/sync', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({limit: limit, genre: genre, discover_new: !!discoverNew}),
+          body: JSON.stringify({limit: limit, genre: genre, discover_new: !!discoverNew, force_discover: !!discoverNew}),
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
         showToast('同步完成：新缓存 ' + (d.downloaded || 0) + ' 幅，本地共 ' + (d.cached_total || 0) + ' 幅可用', 4500);
         await loadPaintingsStatus();
+        await loadOilGallery();
         updateOilPreview();
       } catch (e) {
         showToast('拉取油画失败：' + e.message, 5000);
@@ -1844,6 +2210,72 @@ def create_app(
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)}), 502
 
+    @app.get("/api/paintings/list")
+    def api_paintings_list():
+        filter_mode = str(request.args.get("filter") or "all").strip().lower()
+        cached_only = str(request.args.get("cached_only") or "1").strip().lower() not in ("0", "false", "no")
+        try:
+            return jsonify(client.list_server_paintings(filter_mode=filter_mode, cached_only=cached_only))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.get("/api/paintings/thumb/<painting_id>.jpg")
+    def api_paintings_thumb(painting_id: str):
+        try:
+            jpg_bytes = client.fetch_server_painting_thumb(painting_id)
+            resp = Response(jpg_bytes, mimetype="image/jpeg")
+            resp.headers["Cache-Control"] = "public, max-age=3600"
+            return resp
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 404
+
+    @app.post("/api/paintings/like")
+    def api_paintings_like():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        pid = str(body.get("painting_id") or body.get("id") or "").strip()
+        liked = bool(body.get("liked", True))
+        try:
+            return jsonify(client.like_server_painting(painting_id=pid, liked=liked))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/paintings/dislike")
+    def api_paintings_dislike():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        pid = str(body.get("painting_id") or body.get("id") or "").strip()
+        try:
+            return jsonify(client.dislike_server_painting(painting_id=pid))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/paintings/search")
+    def api_paintings_search():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        query = str(body.get("query") or "").strip()
+        try:
+            limit = int(body.get("limit", 3))
+        except Exception:
+            limit = 3
+        try:
+            return jsonify(client.search_server_paintings(query=query, limit=limit))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.post("/api/paintings/display")
+    def api_paintings_display():
+        body: Dict[str, Any] = request.get_json(silent=True) or {}
+        pid = str(body.get("painting_id") or body.get("id") or "").strip()
+        try:
+            return jsonify(
+                client.display_specific_painting(
+                    painting_id=pid,
+                    framing_mode=body.get("framing_mode"),
+                    painting_enhance=body.get("painting_enhance"),
+                )
+            )
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 502
+
     @app.post("/api/paintings/sync")
     def api_paintings_sync():
         body: Dict[str, Any] = request.get_json(silent=True) or {}
@@ -1853,8 +2285,16 @@ def create_app(
             limit = 8
         genre = str(body.get("genre") or "all")
         discover_new = bool(body.get("discover_new", False))
+        force_discover = body.get("force_discover")
         try:
-            return jsonify(client.sync_server_paintings(limit=limit, genre=genre, discover_new=discover_new))
+            return jsonify(
+                client.sync_server_paintings(
+                    limit=limit,
+                    genre=genre,
+                    discover_new=discover_new,
+                    force_discover=bool(force_discover) if force_discover is not None else discover_new,
+                )
+            )
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)}), 502
 
