@@ -866,6 +866,144 @@ class InkTimePhotoPainterClient:
         resp.raise_for_status()
         return resp.json()
 
+    def random_painting(
+        self,
+        genre: Optional[str] = None,
+        framing_mode: Optional[str] = None,
+        painting_enhance: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """请求服务端从世界油画展挑选一幅未重复油画（按当前屏幕方向适配）并立即刷屏。"""
+        with self._epd_lock():
+            self.reload_config()
+            state = load_state(self.state_path)
+            orientation = self.cfg["orientation"]
+            rotate_180 = bool(self.cfg["rotate_180"])
+            recent_paintings = [str(x) for x in (state.get("recent_painting_ids") or []) if str(x)]
+
+            try:
+                url = f"{self._base_73e_url()}/paintings/random"
+                payload: Dict[str, Any] = {
+                    "exclude": recent_paintings,
+                    "orientation": orientation,
+                }
+                if genre:
+                    payload["genre"] = str(genre)
+                if framing_mode:
+                    payload["framing_mode"] = str(framing_mode)
+                if painting_enhance:
+                    payload["painting_enhance"] = str(painting_enhance)
+
+                meta = self._http_post_json(url, payload)
+                photo_id = str(meta.get("photo_id") or "")
+                painting_id = str(meta.get("painting_id") or photo_id)
+
+                raw_bin, source = self._fetch_random_bin_and_preview(orientation)
+                eff_hash = self._effective_hash(raw_bin, rotate_180)
+                now_str = dt.datetime.now().isoformat(timespec="seconds")
+
+                logger.info(
+                    "开始刷屏(世界油画展): orientation=%s, rotate_180=%s, painting=%s, title=%s, simulate=%s",
+                    orientation,
+                    rotate_180,
+                    painting_id,
+                    meta.get("title_zh", ""),
+                    self.simulate,
+                )
+                with create_epd(simulate=self.simulate, mock_output_dir=self.cache_dir / "mock_epd") as epd:
+                    epd.display_4bpp(raw_bin, rotate_180=rotate_180)
+
+                new_recent = [x for x in recent_paintings if x != painting_id]
+                if painting_id:
+                    new_recent.append(painting_id)
+                if len(new_recent) > 30:
+                    new_recent = new_recent[-30:]
+
+                photo_meta: Dict[str, Any] = {
+                    "photo_id": photo_id,
+                    "painting_id": painting_id,
+                    "is_painting": True,
+                    "title_zh": meta.get("title_zh", ""),
+                    "artist_zh": meta.get("artist_zh", ""),
+                    "year": meta.get("year", ""),
+                    "museum_zh": meta.get("museum_zh", ""),
+                    "genre": meta.get("genre", ""),
+                    "date": meta.get("date", ""),
+                    "city": meta.get("city", ""),
+                    "side": meta.get("side", ""),
+                    "art": meta.get("art") or {},
+                }
+                state.update(
+                    {
+                        "last_mode": "random",
+                        "last_photo_id": photo_id,
+                        "recent_painting_ids": new_recent,
+                        "last_orientation": orientation,
+                        "last_rotate_180": rotate_180,
+                        "last_displayed_hash": eff_hash,
+                        "last_refresh_at": now_str,
+                        "last_checked_at": now_str,
+                        "last_source": source,
+                        "last_photo_meta": photo_meta,
+                        "last_preview_file": str(self._cache_random_png_path(orientation)),
+                        "last_error": "",
+                    }
+                )
+                save_state(self.state_path, state)
+                return {
+                    "refreshed": True,
+                    "skipped_unchanged": False,
+                    "mode": "painting",
+                    "orientation": orientation,
+                    "rotate_180": rotate_180,
+                    "photo_id": photo_id,
+                    "painting_id": painting_id,
+                    "source": source,
+                    "hash": eff_hash,
+                    "photo": photo_meta,
+                }
+            except Exception as exc:
+                state["last_error"] = str(exc)
+                state["last_checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                save_state(self.state_path, state)
+                raise
+
+    def get_server_paintings_status(self) -> Dict[str, Any]:
+        """读取服务端世界油画馆藏缓存状态。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/paintings/status"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 12.0)
+        resp = requests.get(url, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def sync_server_paintings(
+        self,
+        limit: int = 8,
+        genre: str = "all",
+        discover_new: bool = False,
+    ) -> Dict[str, Any]:
+        """触发服务端从芝加哥/大都会博物馆拉取并缓存世界油画到本地。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/paintings/sync"
+        timeout = max(float(self.cfg["http_timeout_sec"]), 120.0)
+        resp = requests.post(
+            url,
+            json={"limit": int(limit), "genre": str(genre), "discover_new": bool(discover_new)},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def fetch_server_painting_preview(self, params: Dict[str, str]) -> bytes:
+        """向服务端请求实时世界油画 E6 装裱预览 PNG。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/paintings/preview.png"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 10.0), 30.0)
+        resp = requests.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        return resp.content
+
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="InkTime RPi Zero PhotoPainter (7.3\" E6) 客户端")

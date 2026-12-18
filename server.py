@@ -2589,6 +2589,13 @@ def _read_latest_creative_meta() -> dict:
     return {}
 
 
+def _get_paintings_cache_dir() -> Path:
+    return BIN_OUTPUT_DIR.parent / "paintings_cache"
+
+
+_PAINTINGS_SYNC_LOCK = threading.Lock()
+
+
 def _handle_creative_get():
     from art_stylizer import (
         DEFAULT_CREATIVE_SETTINGS,
@@ -2598,6 +2605,12 @@ def _handle_creative_get():
         UI_WEATHER_MODES,
         get_art_cache_stats,
         load_creative_settings,
+    )
+    from oil_painting_gallery import (
+        UI_DISPLAY_SOURCES,
+        UI_FRAMING_MODES,
+        UI_PAINTING_GENRES,
+        get_paintings_status,
     )
     from weather_curator import fetch_weather_snapshot
 
@@ -2618,11 +2631,15 @@ def _handle_creative_get():
             "ok": True,
             "customized": saved is not None,
             "settings": current,
+            "display_sources": list(UI_DISPLAY_SOURCES),
+            "framing_modes": list(UI_FRAMING_MODES),
+            "painting_genres": list(UI_PAINTING_GENRES),
             "art_styles": list(UI_ART_STYLES),
             "art_engines": list(UI_ART_ENGINES),
             "art_intensities": list(UI_ART_INTENSITIES),
             "weather_modes": list(UI_WEATHER_MODES),
             "art_cache": get_art_cache_stats(_get_art_cache_dir()),
+            "paintings_status": get_paintings_status(_get_paintings_cache_dir()),
             "weather": weather_snap,
             "latest_creative": _read_latest_creative_meta(),
         }
@@ -2655,11 +2672,12 @@ def _handle_creative_save():
     rerendered = False
     rerender_error = ""
     creative_result: dict = {}
-    if rerender and DB_PATH.exists():
+    if rerender and (DB_PATH.exists() or saved.get("display_source") == "paintings"):
         try:
             meta = rdp73e.render_daily_batch(
                 db_path=DB_PATH,
                 output_root=BIN_OUTPUT_DIR,
+                paintings_cache_dir=_get_paintings_cache_dir(),
                 creative_settings=saved,
             )
             rerendered = True
@@ -2731,17 +2749,31 @@ def _handle_creative_preview():
         load_creative_settings,
         normalize_creative_settings,
     )
+    from oil_painting_gallery import fit_image_adaptive
     from weather_curator import fetch_weather_snapshot
 
     rc = rdp73e.get_runtime_config()
     base_settings = load_creative_settings(_get_creative_settings_file()) or {}
     merged = dict(base_settings)
-    for k in ("art_style", "art_engine", "art_intensity", "weather_city"):
+    for k in (
+        "display_source",
+        "framing_mode",
+        "painting_genre",
+        "painting_enhance",
+        "art_style",
+        "art_engine",
+        "art_intensity",
+        "weather_city",
+    ):
         if k in request.args and str(request.args.get(k, "")).strip() != "":
             merged[k] = str(request.args.get(k, "")).strip()
     for bk in ("art_ukiyoe_seal", "weather_enabled", "weather_show_badge"):
         if bk in request.args:
             merged[bk] = str(request.args.get(bk, "")).strip().lower() in ("1", "true", "yes", "on")
+
+    orient = str(request.args.get("orientation") or "landscape").strip().lower()
+    if orient not in rdp73e.VALID_ORIENTATIONS:
+        orient = "landscape"
 
     clean = normalize_creative_settings(merged)
     weather_badge = ""
@@ -2758,7 +2790,7 @@ def _handle_creative_preview():
     if item is not None:
         indexed_img = rdp73e.render_e6_indexed(
             item,
-            orientation="landscape",
+            orientation=orient,
             palette_mode=rc["palette_mode"],
             font_path=rc["font_path"],
             saturation=rc["saturation"],
@@ -2777,21 +2809,243 @@ def _handle_creative_preview():
         preview_rgb = rdp73e.indexed_to_preview_rgb(indexed_img, palette_mode=rc["palette_mode"])
     else:
         # 尚无照片入库时生成示意风景预览图，避免空白报错
-        demo = Image.new("RGB", (rdp73e.EPD_WIDTH, 396), (132, 184, 232))
+        area_w, area_h = (rdp73e.EPD_WIDTH, 396) if orient == "landscape" else (rdp73e.EPD_HEIGHT, 700)
+        demo = Image.new("RGB", (600, 800), (132, 184, 232))
         d = ImageDraw.Draw(demo)
-        d.ellipse([590, 42, 690, 142], fill=(242, 198, 62))
-        d.polygon([(0, 396), (260, 155), (540, 396)], fill=(48, 128, 76))
-        d.polygon([(310, 396), (590, 180), (800, 396)], fill=(38, 86, 158))
-        d.rectangle([160, 270, 290, 396], fill=(214, 58, 42))
+        d.ellipse([400, 60, 520, 180], fill=(242, 198, 62))
+        d.polygon([(0, 800), (220, 340), (480, 800)], fill=(48, 128, 76))
+        d.polygon([(240, 800), (470, 390), (600, 800)], fill=(38, 86, 158))
+        d.rectangle([140, 540, 290, 800], fill=(214, 58, 42))
         styled = apply_local_art_style(
             demo,
             style=clean["art_style"],
             intensity=clean["art_intensity"],
             ukiyoe_seal=bool(clean["art_ukiyoe_seal"]),
         )
+        framed, _ = fit_image_adaptive(styled, area_w, area_h, framing_mode=clean["framing_mode"])
         pal_img = rdp73e._build_palette_image(rc["palette_mode"])
-        idx = styled.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
+        idx = framed.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
         preview_rgb = rdp73e.indexed_to_preview_rgb(idx, palette_mode=rc["palette_mode"])
+
+    bio = BytesIO()
+    preview_rgb.save(bio, format="PNG")
+    bio.seek(0)
+    resp = send_file(bio, mimetype="image/png", as_attachment=False)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+# ========== 世界油画展 API（拉取缓存 / 换一幅油画 / 装裱实时预览） ==========
+
+def _handle_paintings_status():
+    from oil_painting_gallery import (
+        UI_DISPLAY_SOURCES,
+        UI_FRAMING_MODES,
+        UI_PAINTING_GENRES,
+        get_paintings_status,
+    )
+
+    st = get_paintings_status(_get_paintings_cache_dir())
+    return jsonify(
+        {
+            "ok": True,
+            **st,
+            "display_sources": list(UI_DISPLAY_SOURCES),
+            "framing_modes": list(UI_FRAMING_MODES),
+            "painting_genres": list(UI_PAINTING_GENRES),
+        }
+    )
+
+
+def _handle_paintings_sync():
+    from oil_painting_gallery import sync_paintings_cache
+
+    body = request.get_json(silent=True) or {}
+    try:
+        limit = max(1, min(25, int(body.get("limit", 8))))
+    except Exception:
+        limit = 8
+    genre = str(body.get("genre") or "all").strip().lower()
+    discover_new = bool(body.get("discover_new", False))
+    rc = rdp73e.get_runtime_config()
+
+    with _PAINTINGS_SYNC_LOCK:
+        res = sync_paintings_cache(
+            cache_dir=_get_paintings_cache_dir(),
+            limit=limit,
+            genre=genre,
+            discover_new=discover_new,
+            api_channels=rc.get("api_channels"),
+        )
+    return jsonify(res)
+
+
+def _handle_paintings_random():
+    from art_stylizer import load_creative_settings, normalize_creative_settings
+
+    exclude_ids: list[str] = []
+    pref_orient: str | None = None
+    genre: str | None = None
+    overrides: dict = {}
+
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        raw_ex = body.get("exclude") or []
+        if isinstance(raw_ex, list):
+            exclude_ids = [str(x).strip() for x in raw_ex if str(x).strip()]
+        if body.get("orientation") in rdp73e.VALID_ORIENTATIONS:
+            pref_orient = str(body["orientation"])
+        if body.get("genre"):
+            genre = str(body["genre"]).strip()
+        for k in ("framing_mode", "painting_enhance", "painting_genre"):
+            if body.get(k):
+                overrides[k] = str(body[k]).strip()
+    else:
+        raw_q = (request.args.get("exclude") or "").strip()
+        if raw_q:
+            exclude_ids = [x.strip() for x in raw_q.split(",") if x.strip()]
+        if request.args.get("orientation") in rdp73e.VALID_ORIENTATIONS:
+            pref_orient = str(request.args.get("orientation"))
+        if request.args.get("genre"):
+            genre = str(request.args.get("genre")).strip()
+        for k in ("framing_mode", "painting_enhance", "painting_genre"):
+            if request.args.get(k):
+                overrides[k] = str(request.args.get(k)).strip()
+
+    base_settings = load_creative_settings(_get_creative_settings_file()) or {}
+    merged = {**base_settings, **overrides}
+    clean_creative = normalize_creative_settings(merged)
+
+    try:
+        with _RPI_73E_RANDOM_LOCK:
+            meta = rdp73e.render_random_painting_on_demand(
+                exclude_ids=exclude_ids,
+                preferred_orientation=pref_orient,
+                genre=genre or clean_creative.get("painting_genre"),
+                output_root=BIN_OUTPUT_DIR,
+                paintings_cache_dir=_get_paintings_cache_dir(),
+                creative_settings=clean_creative,
+            )
+        return jsonify(meta)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 502
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+def _handle_paintings_preview():
+    from PIL import Image, ImageDraw
+    from art_stylizer import load_creative_settings, normalize_creative_settings
+    from oil_painting_gallery import (
+        fit_image_adaptive,
+        load_painting_catalog,
+        optimize_oil_painting_for_e6,
+        painting_entry_to_render_item,
+        pick_paintings_for_display,
+    )
+
+    rc = rdp73e.get_runtime_config()
+    base_settings = load_creative_settings(_get_creative_settings_file()) or {}
+    merged = dict(base_settings)
+    for k in ("framing_mode", "painting_enhance", "painting_genre"):
+        if request.args.get(k):
+            merged[k] = str(request.args.get(k)).strip()
+    clean = normalize_creative_settings(merged)
+
+    orient = str(request.args.get("orientation") or "landscape").strip().lower()
+    if orient not in rdp73e.VALID_ORIENTATIONS:
+        orient = "landscape"
+    painting_id = str(request.args.get("painting_id") or "").strip()
+    cache_dir = _get_paintings_cache_dir()
+
+    item: dict | None = None
+    if painting_id:
+        for entry in load_painting_catalog(cache_dir):
+            if entry["id"] == painting_id and entry.get("is_cached"):
+                item = painting_entry_to_render_item(entry, Path(entry["local_path"]))
+                break
+
+    if item is None:
+        # 优先取已缓存且方向匹配的油画（秒响应）；若本地未缓存则按需拉取 1 幅
+        picks = pick_paintings_for_display(
+            cache_dir=cache_dir,
+            count=1,
+            orientation=orient,
+            genre=clean["painting_genre"],
+            allow_download=False,
+        )
+        if not picks:
+            picks = pick_paintings_for_display(
+                cache_dir=cache_dir,
+                count=1,
+                orientation=orient,
+                genre=clean["painting_genre"],
+                allow_download=True,
+            )
+        if picks:
+            item = picks[0]
+
+    if item is not None:
+        indexed_img = rdp73e.render_e6_indexed(
+            item,
+            orientation=orient,
+            palette_mode=rc["palette_mode"],
+            font_path=rc["font_path"],
+            saturation=rc["saturation"],
+            contrast=rc["contrast"],
+            sharpness=rc["sharpness"],
+            crop_mode=rc["crop_mode"],
+            text_threshold=rc["text_threshold"],
+            text_mode=rc["text_render_mode"],
+            supersample_scale=rc["text_supersample_scale"],
+            typography=rc["typography"] if rc.get("ui_typography_active") else None,
+            creative_settings=clean,
+            allow_ai_call=False,
+            weather_badge="",
+        )
+        preview_rgb = rdp73e.indexed_to_preview_rgb(indexed_img, palette_mode=rc["palette_mode"])
+    else:
+        # 离线且未缓存时生成一幅印象派风格示意油画，供用户预览装裱与底栏效果
+        import tempfile
+
+        demo = Image.new("RGB", (600, 760), (42, 68, 128))
+        d = ImageDraw.Draw(demo)
+        d.ellipse([360, 70, 490, 200], fill=(245, 206, 72))
+        d.ellipse([70, 110, 210, 250], fill=(224, 216, 168))
+        d.polygon([(0, 760), (200, 390), (430, 760)], fill=(38, 102, 68))
+        d.polygon([(260, 760), (470, 430), (600, 760)], fill=(198, 72, 46))
+        d.rectangle([0, 620, 600, 760], fill=(28, 52, 96))
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tf:
+            demo_path = Path(tf.name)
+            demo.save(demo_path, format="JPEG", quality=92)
+        try:
+            demo_item = {
+                "photo_id": "oil_demo",
+                "is_painting": True,
+                "path": str(demo_path),
+                "date": "《星夜示意画》 · 离线预览",
+                "city": "1889 · 点击「缓存名画库」加载真迹",
+                "side": "点击「缓存名画库」即可从芝加哥与大都会博物馆拉取 21 幅高清世界油画真迹。",
+                "lat": None,
+                "lon": None,
+            }
+            indexed_img = rdp73e.render_e6_indexed(
+                demo_item,
+                orientation=orient,
+                palette_mode=rc["palette_mode"],
+                font_path=rc["font_path"],
+                crop_mode=rc["crop_mode"],
+                text_threshold=rc["text_threshold"],
+                text_mode=rc["text_render_mode"],
+                supersample_scale=rc["text_supersample_scale"],
+                typography=rc["typography"] if rc.get("ui_typography_active") else None,
+                creative_settings=clean,
+                allow_ai_call=False,
+                weather_badge="",
+            )
+            preview_rgb = rdp73e.indexed_to_preview_rgb(indexed_img, palette_mode=rc["palette_mode"])
+        finally:
+            demo_path.unlink(missing_ok=True)
 
     bio = BytesIO()
     preview_rgb.save(bio, format="PNG")
@@ -2829,6 +3083,34 @@ def rpi_73e_creative_weather(key: str):
     return _handle_creative_weather()
 
 
+@app.get("/static/inktime/<key>/73e/paintings/status")
+def rpi_73e_paintings_status(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_status()
+
+
+@app.post("/static/inktime/<key>/73e/paintings/sync")
+def rpi_73e_paintings_sync(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_sync()
+
+
+@app.route("/static/inktime/<key>/73e/paintings/random", methods=["POST", "GET"])
+def rpi_73e_paintings_random(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_random()
+
+
+@app.get("/static/inktime/<key>/73e/paintings/preview.png")
+def rpi_73e_paintings_preview(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_preview()
+
+
 @app.get("/api/creative")
 def webui_creative_get():
     _require_webui_enabled()
@@ -2851,6 +3133,30 @@ def webui_creative_preview():
 def webui_creative_weather():
     _require_webui_enabled()
     return _handle_creative_weather()
+
+
+@app.get("/api/paintings/status")
+def webui_paintings_status():
+    _require_webui_enabled()
+    return _handle_paintings_status()
+
+
+@app.post("/api/paintings/sync")
+def webui_paintings_sync():
+    _require_webui_enabled()
+    return _handle_paintings_sync()
+
+
+@app.route("/api/paintings/random", methods=["POST", "GET"])
+def webui_paintings_random():
+    _require_webui_enabled()
+    return _handle_paintings_random()
+
+
+@app.get("/api/paintings/preview.png")
+def webui_paintings_preview():
+    _require_webui_enabled()
+    return _handle_paintings_preview()
 
 
 @app.get("/files/")

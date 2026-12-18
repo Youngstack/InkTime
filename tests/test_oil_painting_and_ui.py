@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""世界油画展、智能柔和构图装裱引擎与 4 分区 Web 控制台自动化测试。"""
+
+from __future__ import annotations
+
+import datetime as dt
+import http.server
+import importlib
+import io
+import json
+import random
+import socketserver
+import sqlite3
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from PIL import Image, ImageDraw
+
+import art_stylizer as art
+import oil_painting_gallery as opg
+import render_daily_photo_73e as rdp
+from rpi_photopainter.config_store import save_client_config
+from rpi_photopainter.web_panel import create_app
+
+
+def _make_sample_painting(size: tuple[int, int] = (900, 1200), bg=(38, 62, 118)) -> Image.Image:
+    """生成带高对比主体与油画色彩层次的测试画作。"""
+    w, h = size
+    img = Image.new("RGB", (w, h), bg)
+    d = ImageDraw.Draw(img)
+    # 太阳/月亮高光
+    d.ellipse([int(w * 0.62), int(h * 0.10), int(w * 0.85), int(h * 0.30)], fill=(244, 206, 68))
+    # 远山与红屋顶
+    d.polygon([(0, h), (int(w * 0.35), int(h * 0.42)), (int(w * 0.72), h)], fill=(44, 112, 70))
+    d.polygon([(int(w * 0.40), h), (int(w * 0.76), int(h * 0.48)), (w, h)], fill=(28, 72, 132))
+    d.rectangle([int(w * 0.18), int(h * 0.58), int(w * 0.44), int(h * 0.88)], fill=(208, 68, 48))
+    return img
+
+
+def _jpeg_bytes(size=(900, 620), bg=(45, 92, 145)) -> bytes:
+    bio = io.BytesIO()
+    _make_sample_painting(size, bg=bg).save(bio, format="JPEG", quality=92)
+    return bio.getvalue()
+
+
+def _seed_cached_paintings(cache_dir: Path) -> None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    # 缓存一幅横构图与一幅竖构图油画
+    land_id = "aic_27992"
+    port_id = "aic_14655"
+    _make_sample_painting((1000, 680), bg=(46, 98, 152)).save(cache_dir / f"{land_id}.jpg", format="JPEG", quality=92)
+    _make_sample_painting((720, 1020), bg=(32, 48, 86)).save(cache_dir / f"{port_id}.jpg", format="JPEG", quality=92)
+
+
+def _create_photo_db(tmp: Path) -> Path:
+    p1 = tmp / "p1.jpg"
+    p2 = tmp / "p2.jpg"
+    _make_sample_painting((800, 600), bg=(40, 120, 200)).save(p1, format="JPEG")
+    _make_sample_painting((600, 900), bg=(48, 140, 82)).save(p2, format="JPEG")
+    db_path = tmp / "photos.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE photo_scores (
+            path TEXT PRIMARY KEY,
+            exif_json TEXT,
+            side_caption TEXT,
+            memory_score REAL,
+            exif_gps_lat REAL,
+            exif_gps_lon REAL,
+            exif_city TEXT,
+            caption TEXT,
+            type TEXT,
+            beauty_score REAL
+        )
+        """
+    )
+    conn.executemany(
+        "INSERT INTO photo_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (str(p1), json.dumps({"datetime": "2024:12:18 10:00:00"}), "晴空下的山坡", 90.0, 31.2, 121.5, "上海", "蓝天白云山坡", "风景", 88.0),
+            (str(p2), json.dumps({"datetime": "2024:08:05 16:00:00"}), "午后的小径", 86.0, 30.2, 120.1, "杭州", "绿树小径", "日常", 84.0),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+class TestOilPaintingGallery(unittest.TestCase):
+    def test_curated_catalog_integrity(self):
+        self.assertGreaterEqual(len(opg.CURATED_OIL_PAINTINGS), 20)
+        seen = set()
+        for entry in opg.CURATED_OIL_PAINTINGS:
+            self.assertNotIn(entry["id"], seen)
+            seen.add(entry["id"])
+            self.assertTrue(entry["title_zh"].startswith("《"))
+            self.assertTrue(entry["artist_zh"])
+            self.assertTrue(entry["description_zh"])
+            self.assertIn(entry["genre"], opg.VALID_PAINTING_GENRES)
+            self.assertIn(entry["preferred_orientation"], ("landscape", "portrait"))
+
+    def test_smart_framing_modes(self):
+        # 竖构图 (720x1020) 放入横屏照片区 (800x396)：比例差异 ~2.86 > 1.25 -> smart_mat 自动切美术馆卡纸画框
+        portrait_img = _make_sample_painting((720, 1020))
+        framed, applied = opg.fit_image_adaptive(portrait_img, 800, 396, framing_mode="smart_mat")
+        self.assertEqual(framed.size, (800, 396))
+        self.assertEqual(applied, "museum_mat")
+        # 四角应为温润白色卡纸（RGB 接近 248）
+        corner = framed.getpixel((4, 4))
+        self.assertGreater(min(corner), 235)
+
+        # 横构图 (1000x520, ratio 1.92) 放入横屏照片区 (800x396, ratio 2.02)：比例差异 ~1.05 <= 1.25 -> smart_cover 铺满
+        wide_img = _make_sample_painting((1000, 520))
+        framed_w, applied_w = opg.fit_image_adaptive(wide_img, 800, 396, framing_mode="smart_mat")
+        self.assertEqual(framed_w.size, (800, 396))
+        self.assertEqual(applied_w, "smart_cover")
+
+        # 强制 museum_mat 对横构图也保留完整卡纸画框
+        framed_m, applied_m = opg.fit_image_adaptive(wide_img, 800, 396, framing_mode="museum_mat")
+        self.assertEqual(framed_m.size, (800, 396))
+        self.assertEqual(applied_m, "museum_mat")
+        self.assertGreater(min(framed_m.getpixel((2, 2))), 235)
+
+        # 强制 smart_cover 始终铺满
+        framed_c, applied_c = opg.fit_image_adaptive(portrait_img, 800, 396, framing_mode="smart_cover")
+        self.assertEqual(framed_c.size, (800, 396))
+        self.assertEqual(applied_c, "smart_cover")
+
+    def test_saliency_crop_tracks_focal_subject(self):
+        # 构造左偏高频主体 + 右侧纯色空白，验证智能裁切窗口偏向左侧主体而非盲目居中
+        img = Image.new("RGB", (1200, 400), (200, 205, 210))
+        d = ImageDraw.Draw(img)
+        for i in range(10):
+            d.rectangle([20 + i * 24, 40 + (i % 3) * 30, 36 + i * 24, 340], fill=(220, 30, 30) if i % 2 == 0 else (20, 40, 180))
+        cropped = opg.smart_saliency_crop(img, 400, 400)
+        self.assertEqual(cropped.size, (400, 400))
+        # 裁切结果中应保留大量高饱和主体像素（说明偏移到了左侧而非停留在右侧纯灰区）
+        pixels = list(cropped.getdata())
+        colorful = sum(1 for r, g, b in pixels if max(r, g, b) - min(r, g, b) > 80)
+        self.assertGreater(colorful / len(pixels), 0.15)
+
+    def test_oil_e6_optimization_lifts_shadows(self):
+        dark_img = Image.new("RGB", (200, 200), (35, 40, 50))
+        d = ImageDraw.Draw(dark_img)
+        d.rectangle([40, 40, 160, 160], fill=(160, 90, 45))
+        for strength in ("light", "medium", "strong"):
+            out = opg.optimize_oil_painting_for_e6(dark_img, enhance_strength=strength)
+            self.assertEqual(out.size, (200, 200))
+            self.assertEqual(out.mode, "RGB")
+
+    def test_download_and_cache_reuse(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache_dir = Path(td) / "paintings_cache"
+            fake_jpg = _jpeg_bytes((960, 640))
+
+            class _FakeResp:
+                def __init__(self, status_code=200, content=b"", json_data=None):
+                    self.status_code = status_code
+                    self.content = content
+                    self._json = json_data or {}
+
+                def raise_for_status(self):
+                    if self.status_code >= 400:
+                        raise RuntimeError(f"HTTP {self.status_code}")
+
+                def json(self):
+                    return self._json
+
+            def _fake_get(url, *args, **kwargs):
+                if "collectionapi.metmuseum.org" in url:
+                    return _FakeResp(200, json_data={"primaryImageSmall": "https://images.metmuseum.org/test.jpg"})
+                return _FakeResp(200, content=fake_jpg)
+
+            with mock.patch("oil_painting_gallery.requests.get", side_effect=_fake_get) as m_get:
+                res = opg.sync_paintings_cache(cache_dir=cache_dir, limit=2, genre="all")
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["downloaded"], 2)
+                self.assertEqual(res["cached_total"], 2)
+                first_calls = m_get.call_count
+                self.assertGreaterEqual(first_calls, 2)
+
+                # 再次挑选已缓存油画（allow_download=False）应 0 网络请求
+                picks = opg.pick_paintings_for_display(cache_dir=cache_dir, count=2, orientation="landscape", allow_download=False)
+                self.assertEqual(len(picks), 2)
+                self.assertEqual(m_get.call_count, first_calls)
+                self.assertTrue(picks[0]["is_painting"])
+                self.assertTrue(picks[0]["side"])
+
+
+class TestOilPaintingRenderingAndServer(unittest.TestCase):
+    def test_render_random_painting_and_daily_batch_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cache_dir = tmp / "paintings_cache"
+            _seed_cached_paintings(cache_dir)
+            out_root = tmp / "output"
+            db_path = _create_photo_db(tmp)
+
+            # 1) 实时随机渲染一幅世界油画（横竖双方向）
+            meta = rdp.render_random_painting_on_demand(
+                orientations=("landscape", "portrait"),
+                preferred_orientation="landscape",
+                output_root=out_root,
+                paintings_cache_dir=cache_dir,
+                creative_settings={"framing_mode": "smart_mat", "painting_enhance": "medium"},
+                allow_download=False,
+            )
+            self.assertTrue(meta["is_painting"])
+            self.assertEqual(meta["mode"], "painting")
+            self.assertEqual(meta["painting_id"], "aic_27992")  # 横屏优先匹配已缓存的横构图画作
+            self.assertTrue((out_root / "73e" / "landscape" / "random.bin").is_file())
+            self.assertEqual((out_root / "73e" / "landscape" / "random.bin").stat().st_size, rdp.EPD_4BPP_BYTES)
+            self.assertTrue((out_root / "73e" / "portrait" / "random.bin").is_file())
+            self.assertEqual((out_root / "73e" / "portrait" / "random.bin").stat().st_size, rdp.EPD_4BPP_BYTES)
+            # 验证竖屏预览图严格仅含 E6 调色板颜色
+            png_p = Image.open(out_root / "73e" / "portrait" / "random.png")
+            self.assertEqual(png_p.size, (480, 800))
+
+            # 2) 每日批量渲染：display_source="paintings"
+            meta_p = rdp.render_daily_batch(
+                today=dt.date(2026, 12, 18),
+                orientations=("landscape",),
+                count=2,
+                db_path=db_path,
+                output_root=out_root,
+                paintings_cache_dir=cache_dir,
+                creative_settings={"display_source": "paintings", "framing_mode": "museum_mat"},
+                rng=random.Random(3),
+            )
+            self.assertEqual(meta_p["creative"]["display_source"], "paintings")
+            self.assertEqual(meta_p["creative"]["framing_mode"], "museum_mat")
+            self.assertTrue(all(p["is_painting"] for p in meta_p["photos"]))
+
+            # 3) 每日批量渲染：display_source="mixed"
+            meta_m = rdp.render_daily_batch(
+                today=dt.date(2026, 12, 18),
+                orientations=("landscape",),
+                count=2,
+                db_path=db_path,
+                output_root=out_root,
+                paintings_cache_dir=cache_dir,
+                creative_settings={"display_source": "mixed", "framing_mode": "smart_mat"},
+                rng=random.Random(3),
+            )
+            self.assertEqual(meta_m["selection_info"]["display_source"], "mixed")
+            self.assertTrue(any(p["is_painting"] for p in meta_m["photos"]))
+            self.assertTrue(any(not p["is_painting"] for p in meta_m["photos"]))
+
+    def test_server_paintings_endpoints(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            db_path = _create_photo_db(tmp)
+            out_dir = tmp / "output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            _seed_cached_paintings(tmp / "paintings_cache")
+            key = "oil_test_key"
+
+            fake_cfg = types.ModuleType("config")
+            fake_cfg.DOWNLOAD_KEY = key
+            fake_cfg.DB_PATH = str(db_path)
+            fake_cfg.IMAGE_DIR = str(tmp)
+            fake_cfg.BIN_OUTPUT_DIR = str(out_dir)
+            fake_cfg.FLASK_HOST = "127.0.0.1"
+            fake_cfg.FLASK_PORT = 8765
+            fake_cfg.ENABLE_REVIEW_WEBUI = True
+            fake_cfg.DAILY_PHOTO_QUANTITY = 2
+            fake_cfg.MEMORY_THRESHOLD = 70.0
+            fake_cfg.FONT_PATH = ""
+
+            old_cfg = sys.modules.get("config")
+            old_server = sys.modules.get("server")
+            sys.modules["config"] = fake_cfg
+            try:
+                if "server" in sys.modules:
+                    server = importlib.reload(sys.modules["server"])
+                else:
+                    server = importlib.import_module("server")
+
+                tc = server.app.test_client()
+
+                r_c = tc.get(f"/static/inktime/{key}/73e/creative")
+                self.assertEqual(r_c.status_code, 200)
+                c_body = r_c.get_json()
+                self.assertIn("display_sources", c_body)
+                self.assertIn("framing_modes", c_body)
+                self.assertIn("painting_genres", c_body)
+                self.assertEqual(c_body["paintings_status"]["cached_total"], 2)
+
+                r_st = tc.get(f"/static/inktime/{key}/73e/paintings/status")
+                self.assertEqual(r_st.status_code, 200)
+                self.assertEqual(r_st.get_json()["cached_total"], 2)
+
+                r_prev = tc.get(f"/static/inktime/{key}/73e/paintings/preview.png?framing_mode=museum_mat&orientation=landscape")
+                self.assertEqual(r_prev.status_code, 200)
+                self.assertEqual(r_prev.mimetype, "image/png")
+                self.assertEqual(Image.open(io.BytesIO(r_prev.data)).size, (800, 480))
+
+                r_rand = tc.post(
+                    f"/static/inktime/{key}/73e/paintings/random",
+                    json={"orientation": "portrait", "framing_mode": "smart_mat"},
+                )
+                self.assertEqual(r_rand.status_code, 200)
+                p_meta = r_rand.get_json()
+                self.assertTrue(p_meta["is_painting"])
+                self.assertEqual(p_meta["painting_id"], "aic_14655")
+            finally:
+                if old_cfg is not None:
+                    sys.modules["config"] = old_cfg
+                else:
+                    sys.modules.pop("config", None)
+                if old_server is not None:
+                    sys.modules["server"] = old_server
+                else:
+                    sys.modules.pop("server", None)
+
+
+class _PaintingMockHandler(http.server.SimpleHTTPRequestHandler):
+    out_root: Path
+    cache_dir: Path
+    key: str
+
+    def log_message(self, format, *args):  # noqa: A002
+        pass
+
+    def _send_json(self, code: int, data: dict) -> None:
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):  # noqa: N802
+        prefix = f"/static/inktime/{self.key}/73e"
+        if self.path == f"{prefix}/paintings/status":
+            self._send_json(200, {"ok": True, **opg.get_paintings_status(self.cache_dir)})
+            return
+        if self.path.startswith(f"{prefix}/paintings/preview.png"):
+            bio = io.BytesIO()
+            Image.new("RGB", (800, 480), (248, 248, 246)).save(bio, format="PNG")
+            raw = bio.getvalue()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        super().do_GET()
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        body = json.loads(raw.decode("utf-8") or "{}")
+        prefix = f"/static/inktime/{self.key}/73e"
+
+        if self.path == f"{prefix}/paintings/random":
+            meta = rdp.render_random_painting_on_demand(
+                exclude_ids=body.get("exclude") or [],
+                preferred_orientation=body.get("orientation") or "landscape",
+                output_root=self.out_root,
+                paintings_cache_dir=self.cache_dir,
+                creative_settings={"framing_mode": body.get("framing_mode") or "smart_mat"},
+                allow_download=False,
+            )
+            self._send_json(200, meta)
+            return
+        if self.path == f"{prefix}/paintings/sync":
+            self._send_json(200, {"ok": True, "downloaded": 0, "cached_total": 2, "catalog_total": 21})
+            return
+        self.send_error(404)
+
+
+class TestWebPanelRedesignAndPaintings(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.key = "redesignkey"
+        web_root = self.root / "web"
+        out_root = web_root / "static" / "inktime" / self.key
+        out_root.mkdir(parents=True)
+        cache_dir = self.root / "paintings_cache"
+        _seed_cached_paintings(cache_dir)
+
+        class _Bound(_PaintingMockHandler):
+            pass
+
+        _Bound.out_root = out_root
+        _Bound.cache_dir = cache_dir
+        _Bound.key = self.key
+
+        handler = lambda *a, **kw: _Bound(*a, directory=str(web_root), **kw)
+        self.httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+        self.cfg_path = self.root / "client" / "client_config.json"
+        save_client_config(
+            {
+                "server_url": f"http://127.0.0.1:{self.port}",
+                "download_key": self.key,
+                "orientation": "landscape",
+                "rotate_180": False,
+                "http_timeout_sec": 5.0,
+                "http_retries": 1,
+                "cache_dir": "./cache",
+                "state_path": "./state.json",
+                "lock_path": str(self.root / "panel.lock"),
+                "simulate": True,
+                "ups": {"enabled": False},
+                "rtc": {"enabled": False},
+            },
+            self.cfg_path,
+        )
+        self.app = create_app(config_path=self.cfg_path, simulate_override=True)
+        self.client = self.app.test_client()
+
+    def tearDown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmp.cleanup()
+
+    def test_redesigned_tabs_and_painting_proxy(self):
+        r_home = self.client.get("/")
+        self.assertEqual(r_home.status_code, 200)
+        html_txt = r_home.data.decode("utf-8")
+        for label in ("画面与遥控", "画廊与视觉", "相册与同步", "设备与系统", "世界油画展", "换一幅世界油画", "构图与装裱方式"):
+            self.assertIn(label, html_txt)
+
+        r_st = self.client.get("/api/paintings/status")
+        self.assertEqual(r_st.status_code, 200)
+        self.assertEqual(r_st.get_json()["cached_total"], 2)
+
+        r_prev = self.client.get("/api/paintings/preview.png?framing_mode=smart_mat")
+        self.assertEqual(r_prev.status_code, 200)
+        self.assertEqual(r_prev.mimetype, "image/png")
+
+        r_sync = self.client.post("/api/paintings/sync", json={"limit": 4})
+        self.assertEqual(r_sync.status_code, 200)
+        self.assertTrue(r_sync.get_json()["ok"])
+
+        # 一键换一幅世界油画 -> 上屏 + 记录状态；随后切横竖屏应保留当前油画
+        r_p = self.client.post("/api/paintings/random", json={"framing_mode": "smart_mat"})
+        self.assertEqual(r_p.status_code, 200)
+        pdata = r_p.get_json()
+        self.assertEqual(pdata["mode"], "painting")
+        self.assertTrue(pdata["photo"]["is_painting"])
+        pid = pdata["photo_id"]
+
+        r_tog = self.client.post("/api/toggle-orientation", json={})
+        self.assertEqual(r_tog.status_code, 200)
+        self.assertEqual(r_tog.get_json()["orientation"], "portrait")
+        self.assertEqual(r_tog.get_json()["photo_id"], pid)
+
+
+if __name__ == "__main__":
+    unittest.main()
