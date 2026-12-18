@@ -808,16 +808,16 @@ def render_e6_indexed(
         effective_framing = crop_mode
 
     src_w, src_h = photo.size
-    src_ar = src_w / float(max(1, src_h))
-    dst_ar = canvas_w / float(max(1, photo_h))
-    ratio_diff = max(src_ar / dst_ar, dst_ar / src_ar)
-    will_use_mat = (effective_framing == "museum_mat") or (effective_framing == "smart_mat" and ratio_diff > 1.25)
+    from oil_painting_gallery import resolve_framing_action
+
+    resolved_action = resolve_framing_action(effective_framing, src_w, src_h, canvas_w, photo_h)
+    is_non_crop_mode = resolved_action in ("museum_mat", "contain")
 
     art_style = str((creative_settings or {}).get("art_style") or "none").strip().lower()
-    applied_framing = effective_framing
+    applied_framing = resolved_action
 
     if is_painting:
-        # 世界油画：先做油画专属 E6 显色与笔触优化，再以智能装裱/卡纸画框呈现（保持画框线锐利）
+        # 世界油画：先做油画专属 E6 显色与笔触优化，再以智能装裱/原比例留白呈现（保持留白与框线锐利）
         penh = str((creative_settings or {}).get("painting_enhance") or "medium").strip().lower()
         oil_opt = optimize_oil_painting_for_e6(photo, enhance_strength=penh)
         photo_prepared, applied_framing = fit_image_adaptive(
@@ -837,12 +837,15 @@ def render_e6_indexed(
             )
     elif creative_settings and art_style != "none":
         pid = str(item.get("photo_id") or compute_photo_id(str(img_path)))
-        if will_use_mat:
-            # 比例差异大时，先对完整照片按内框尺寸做风格化，再装裱进干净画廊卡纸，绝不生硬裁切也不污染留白
-            pad_y = max(12, min(22, int(round(photo_h * 0.045))))
-            pad_x = max(16, min(28, int(round(canvas_w * 0.04))))
-            inner_w = max(32, canvas_w - 2 * pad_x)
-            inner_h = max(32, photo_h - 2 * pad_y)
+        if is_non_crop_mode:
+            # 原比例留白 / 美术馆卡纸模式：先对完整原图按实际显示尺寸做风格化，再放入干净纯白底，绝不污染留白
+            if resolved_action == "museum_mat":
+                pad_y = max(12, min(22, int(round(photo_h * 0.045))))
+                pad_x = max(16, min(28, int(round(canvas_w * 0.04))))
+                inner_w = max(32, canvas_w - 2 * pad_x)
+                inner_h = max(32, photo_h - 2 * pad_y)
+            else:
+                inner_w, inner_h = canvas_w, photo_h
             sc = min(inner_w / float(src_w), inner_h / float(src_h))
             inner_img = photo.resize(
                 (max(1, int(round(src_w * sc))), max(1, int(round(src_h * sc)))),
@@ -862,7 +865,7 @@ def render_e6_indexed(
                 styled_inner,
                 canvas_w,
                 photo_h,
-                framing_mode="museum_mat",
+                framing_mode=resolved_action,
                 gold_accent=False,
             )
         else:
@@ -887,7 +890,7 @@ def render_e6_indexed(
         if isinstance(art_meta_out, dict):
             art_meta_out.update(art_meta)
     else:
-        if will_use_mat:
+        if is_non_crop_mode:
             photo_enh = _enhance_photo(
                 photo,
                 saturation=saturation,
@@ -898,7 +901,7 @@ def render_e6_indexed(
                 photo_enh,
                 canvas_w,
                 photo_h,
-                framing_mode="museum_mat",
+                framing_mode=resolved_action,
                 gold_accent=False,
             )
         else:

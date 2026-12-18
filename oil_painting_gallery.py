@@ -50,19 +50,29 @@ UI_DISPLAY_SOURCES: Tuple[Dict[str, str], ...] = (
 
 UI_FRAMING_MODES: Tuple[Dict[str, str], ...] = (
     {
+        "id": "portrait_contain",
+        "label": "竖图原比例留空 / 横图智能铺满（推荐）",
+        "desc": "所有竖版图片 100% 按原比例完整显示、两侧纯白留空绝不裁切；横版图片在横屏下智能找主体铺满。",
+    },
+    {
+        "id": "contain",
+        "label": "全部原比例完整显示（零裁切·纯白留空）",
+        "desc": "无论横图还是竖图，一律 100% 按原比例完整显示且无画框占空间，多余区域留纯白，零裁切。",
+    },
+    {
         "id": "smart_mat",
-        "label": "智能装裱（推荐·绝不生硬裁切）",
-        "desc": "比例合适时自动找主体焦点铺满；比例差异大时自动加美术馆卡纸画框完整展示，不硬切主体。",
+        "label": "智能装裱（比例接近铺满 / 差异大加美术馆画框）",
+        "desc": "横图比例接近时自动找主体铺满；竖图或比例差异大时自动加温润卡纸与双层细框完整展示。",
     },
     {
         "id": "museum_mat",
-        "label": "美术馆卡纸画框（100% 完整画面）",
+        "label": "美术馆卡纸画框（100% 完整画面 + 细框）",
         "desc": "无论原图比例如何，始终完整展示全部画面，四周配温润留白卡纸与双层细框线。",
     },
     {
         "id": "smart_cover",
-        "label": "智能焦点铺满（自动找主体裁切）",
-        "desc": "始终铺满整个显示区，通过边缘与色彩焦点算法自动居中主体，尽量避免切到人物或画面重心。",
+        "label": "智能焦点铺满（始终全屏无白边）",
+        "desc": "始终铺满整个显示区，通过边缘与色彩焦点算法自动居中主体裁切。",
     },
 )
 
@@ -75,7 +85,7 @@ UI_PAINTING_GENRES: Tuple[Dict[str, str], ...] = (
 )
 
 VALID_DISPLAY_SOURCES = tuple(x["id"] for x in UI_DISPLAY_SOURCES)
-VALID_FRAMING_MODES = tuple(x["id"] for x in UI_FRAMING_MODES) + ("cover", "contain")
+VALID_FRAMING_MODES = tuple(dict.fromkeys(tuple(x["id"] for x in UI_FRAMING_MODES) + ("cover", "contain")))
 VALID_PAINTING_GENRES = tuple(x["id"] for x in UI_PAINTING_GENRES)
 
 MUSEUM_HEADERS = {
@@ -528,6 +538,70 @@ def render_museum_mat(
     return canvas
 
 
+def render_contain_white(
+    img: Image.Image,
+    area_w: int,
+    area_h: int,
+) -> Image.Image:
+    """
+    原比例完整显示（零裁切 · 纯白留空）：
+    按原图精确宽高比等比缩放至贴满高度或宽度，多余区域留干净纯白（与 E6 底栏自然融合，最大化画面面积）。
+    """
+    src = img.convert("RGB")
+    src_w, src_h = src.size
+    if src_w <= 0 or src_h <= 0:
+        raise RuntimeError(f"图片尺寸非法: {src.size}")
+    scale = min(area_w / float(src_w), area_h / float(src_h))
+    dw = max(1, min(area_w, int(round(src_w * scale))))
+    dh = max(1, min(area_h, int(round(src_h * scale))))
+    resized = src.resize((dw, dh), Image.Resampling.LANCZOS)
+    bg = Image.new("RGB", (area_w, area_h), (255, 255, 255))
+    bg.paste(resized, ((area_w - dw) // 2, (area_h - dh) // 2))
+    return bg
+
+
+def resolve_framing_action(
+    framing_mode: str,
+    src_w: int,
+    src_h: int,
+    area_w: int,
+    area_h: int,
+) -> str:
+    """
+    根据构图模式与原图/目标尺寸，决定最终执行动作：
+    返回 "contain" | "museum_mat" | "smart_cover" | "cover"。
+    """
+    mode = str(framing_mode or "smart_mat").strip().lower()
+    if mode in ("contain", "cover", "museum_mat", "smart_cover"):
+        return mode
+
+    is_portrait_src = src_h > src_w
+    is_portrait_dst = area_h > area_w
+    src_ar = src_w / float(max(1, src_h))
+    dst_ar = area_w / float(max(1, area_h))
+    ratio_diff = max(src_ar / dst_ar, dst_ar / src_ar)
+
+    if mode == "portrait_contain":
+        # 所有竖版图片 100% 原比例留白不裁切；横图放在竖屏也原比例留白；横图放横屏则智能焦点铺满
+        if is_portrait_src or is_portrait_dst:
+            return "contain"
+        if ratio_diff <= 1.35:
+            return "smart_cover"
+        return "contain"
+
+    # 默认 smart_mat：
+    # - 竖版图片仅在竖屏且比例几乎完全一致（<=1.06）时才微调铺满，否则一律完整卡纸展示绝不生硬裁切；
+    # - 横版图片比例差异 <= 1.25 时智能焦点铺满，差异更大时完整美术馆卡纸装裱。
+    if is_portrait_src:
+        if is_portrait_dst and ratio_diff <= 1.06:
+            return "smart_cover"
+        return "museum_mat"
+
+    if ratio_diff <= 1.25:
+        return "smart_cover"
+    return "museum_mat"
+
+
 def fit_image_adaptive(
     img: Image.Image,
     area_w: int,
@@ -537,26 +611,23 @@ def fit_image_adaptive(
 ) -> Tuple[Image.Image, str]:
     """
     统一构图装裱入口，返回 (fitted_rgb, applied_mode)：
-    - smart_mat：纵横比差异 <= 1.25 时智能焦点铺满；差异 > 1.25 时自动美术馆卡纸装裱完整呈现。
+    - portrait_contain：竖版图片 100% 原比例纯白留空绝不裁切，横图在横屏下智能铺满。
+    - contain：全部图片 100% 原比例纯白留空，零裁切。
+    - smart_mat：横图比例接近时智能焦点铺满；竖图或比例悬殊时自动美术馆卡纸装裱完整呈现。
     - museum_mat：始终完整美术馆卡纸装裱。
     - smart_cover：始终智能焦点铺满。
-    - cover / contain：兼容旧版行为。
+    - cover：兼容旧版中心裁剪。
     """
-    mode = str(framing_mode or "smart_mat").strip().lower()
     src_w, src_h = img.size
     if src_w <= 0 or src_h <= 0:
         raise RuntimeError(f"图片尺寸非法: {img.size}")
 
-    if mode == "contain":
-        scale = min(area_w / src_w, area_h / src_h)
-        dw = max(1, int(round(src_w * scale)))
-        dh = max(1, int(round(src_h * scale)))
-        resized = img.convert("RGB").resize((dw, dh), Image.Resampling.LANCZOS)
-        bg = Image.new("RGB", (area_w, area_h), (255, 255, 255))
-        bg.paste(resized, ((area_w - dw) // 2, (area_h - dh) // 2))
-        return bg, "contain"
+    action = resolve_framing_action(framing_mode, src_w, src_h, area_w, area_h)
 
-    if mode == "cover":
+    if action == "contain":
+        return render_contain_white(img, area_w, area_h), "contain"
+
+    if action == "cover":
         scale = max(area_w / src_w, area_h / src_h)
         dw = max(area_w, int(round(src_w * scale)))
         dh = max(area_h, int(round(src_h * scale)))
@@ -565,19 +636,10 @@ def fit_image_adaptive(
         top = max(0, (dh - area_h) // 2)
         return resized.crop((left, top, left + area_w, top + area_h)), "cover"
 
-    if mode == "museum_mat":
+    if action == "museum_mat":
         return render_museum_mat(img, area_w, area_h, gold_accent=gold_accent), "museum_mat"
 
-    if mode == "smart_cover":
-        return smart_saliency_crop(img, area_w, area_h), "smart_cover"
-
-    # 默认 smart_mat：比例协调时焦点铺满，比例悬殊时自动完整美术馆装裱
-    src_ar = src_w / float(src_h)
-    dst_ar = area_w / float(area_h)
-    ratio_diff = max(src_ar / dst_ar, dst_ar / src_ar)
-    if ratio_diff <= 1.25:
-        return smart_saliency_crop(img, area_w, area_h), "smart_cover"
-    return render_museum_mat(img, area_w, area_h, gold_accent=gold_accent), "museum_mat"
+    return smart_saliency_crop(img, area_w, area_h), "smart_cover"
 
 
 # ========== 油画专属 Spectra 6 六色显色优化 ==========

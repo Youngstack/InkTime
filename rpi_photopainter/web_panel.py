@@ -1227,7 +1227,7 @@ PANEL_HTML = """<!DOCTYPE html>
     async function runPaintingRandom() {
       const payload = {
         genre: (document.getElementById('creativePaintingGenre') || {}).value || 'all',
-        framing_mode: (document.getElementById('creativeFramingMode') || {}).value || 'smart_mat',
+        framing_mode: (document.getElementById('creativeFramingMode') || {}).value || 'portrait_contain',
         painting_enhance: (document.getElementById('creativePaintingEnhance') || {}).value || 'medium',
       };
       setButtonsDisabled(true);
@@ -1419,7 +1419,7 @@ PANEL_HTML = """<!DOCTYPE html>
     }
 
     function refreshFramingDesc() {
-      const val = (document.getElementById('creativeFramingMode') || {}).value || 'smart_mat';
+      const val = (document.getElementById('creativeFramingMode') || {}).value || 'portrait_contain';
       const modes = (creativeCatalog && creativeCatalog.framing_modes) || [];
       const found = modes.find(x => x.id === val);
       const box = document.getElementById('framingDescBox');
@@ -1429,7 +1429,7 @@ PANEL_HTML = """<!DOCTYPE html>
     function collectCreativePayload() {
       return {
         display_source: (document.getElementById('creativeDisplaySource') || {}).value || 'photos',
-        framing_mode: (document.getElementById('creativeFramingMode') || {}).value || 'smart_mat',
+        framing_mode: (document.getElementById('creativeFramingMode') || {}).value || 'portrait_contain',
         painting_genre: (document.getElementById('creativePaintingGenre') || {}).value || 'all',
         painting_enhance: (document.getElementById('creativePaintingEnhance') || {}).value || 'medium',
         art_style: (document.getElementById('creativeStyle') || {}).value || 'none',
@@ -1652,7 +1652,7 @@ PANEL_HTML = """<!DOCTYPE html>
     async function displayPainting(paintingId, title) {
       const payload = {
         painting_id: paintingId,
-        framing_mode: (document.getElementById('creativeFramingMode') || {}).value || 'smart_mat',
+        framing_mode: (document.getElementById('creativeFramingMode') || {}).value || 'portrait_contain',
         painting_enhance: (document.getElementById('creativePaintingEnhance') || {}).value || 'medium',
       };
       setButtonsDisabled(true);
@@ -1836,8 +1836,8 @@ PANEL_HTML = """<!DOCTYPE html>
         const s = d.settings || {};
 
         fillSimpleOptions('creativeDisplaySource', d.display_sources, s.display_source || 'photos');
-        fillSimpleOptions('creativeFramingMode', d.framing_modes, s.framing_mode || 'smart_mat');
-        fillSimpleOptions('creativeFramingModeArt', d.framing_modes, s.framing_mode || 'smart_mat');
+        fillSimpleOptions('creativeFramingMode', d.framing_modes, s.framing_mode || 'portrait_contain');
+        fillSimpleOptions('creativeFramingModeArt', d.framing_modes, s.framing_mode || 'portrait_contain');
         fillSimpleOptions('creativePaintingGenre', d.painting_genres, s.painting_genre || 'all');
         document.getElementById('creativePaintingEnhance').value = s.painting_enhance || 'medium';
 

@@ -152,10 +152,12 @@ E6_WEATHER_SHOW_BADGE = True
 # 内容源："photos"（我的个人相册）| "paintings"（世界名画·油画展）| "mixed"（相册 + 油画混播）
 E6_DISPLAY_SOURCE = "photos"
 # 智能构图装裱（同时作用于油画与个人照片，告别生硬裁切）：
-#   "smart_mat"   -> 智能装裱（推荐：比例接近用焦点铺满，比例差异大用美术馆卡纸画框完整呈现）
-#   "museum_mat"  -> 美术馆卡纸画框（始终 100% 完整展示原画 + 双线细框）
-#   "smart_cover" -> 智能焦点铺满（自动识别画面主体居中裁切）
-E6_FRAMING_MODE = "smart_mat"
+#   "portrait_contain" -> 竖图 100% 原比例留白不裁切，横图在横屏下智能铺满
+#   "contain"          -> 全部图片 100% 原比例完整显示，多余区域纯白留空（零裁切）
+#   "smart_mat"        -> 智能装裱（推荐：比例接近用焦点铺满，竖图/差异大用美术馆卡纸画框完整呈现）
+#   "museum_mat"       -> 美术馆卡纸画框（始终 100% 完整展示原画 + 双线细框）
+#   "smart_cover"      -> 智能焦点铺满（自动识别画面主体居中裁切）
+E6_FRAMING_MODE = "portrait_contain"
 # 世界油画流派筛选："all" | "impressionism" | "post_impressionism" | "landscape" | "classical_modern"
 E6_PAINTING_GENRE = "all"
 # 油画 E6 显色优化强度："light"（柔和原味）| "medium"（均衡油彩，推荐）| "strong"（浓郁厚涂）

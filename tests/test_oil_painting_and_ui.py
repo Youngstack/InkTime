@@ -133,6 +133,56 @@ class TestOilPaintingGallery(unittest.TestCase):
         self.assertEqual(framed_c.size, (800, 396))
         self.assertEqual(applied_c, "smart_cover")
 
+        # portrait_contain：竖版图无论横屏还是竖屏（如 9:16 竖照放 480x700）都 100% 原比例纯白留空不裁切
+        tall_phone = _make_sample_painting((720, 1280))
+        f_pc_land, a_pc_land = opg.fit_image_adaptive(tall_phone, 800, 396, framing_mode="portrait_contain")
+        self.assertEqual(a_pc_land, "contain")
+        self.assertEqual(f_pc_land.getpixel((10, 10)), (255, 255, 255))
+        f_pc_port, a_pc_port = opg.fit_image_adaptive(tall_phone, 480, 700, framing_mode="portrait_contain")
+        self.assertEqual(a_pc_port, "contain")
+        self.assertEqual(f_pc_port.getpixel((5, 100)), (255, 255, 255))
+        # 横图放横屏则自动智能铺满
+        f_pc_wide, a_pc_wide = opg.fit_image_adaptive(wide_img, 800, 396, framing_mode="portrait_contain")
+        self.assertEqual(a_pc_wide, "smart_cover")
+        # 全部 contain 模式：连横图也 100% 原比例留空
+        f_con_wide, a_con_wide = opg.fit_image_adaptive(_make_sample_painting((1200, 400)), 800, 396, framing_mode="contain")
+        self.assertEqual(a_con_wide, "contain")
+        self.assertEqual(f_con_wide.getpixel((400, 5)), (255, 255, 255))
+
+    def test_portrait_contain_with_ukiyoe_keeps_spotless_white_margins(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "portrait_photo.jpg"
+            _make_sample_painting((720, 1080), bg=(36, 98, 165)).save(p, format="JPEG", quality=92)
+            item = {
+                "photo_id": "p_vert_01",
+                "path": str(p),
+                "date": "2025-05-04",
+                "city": "香港",
+                "side": "竖版原比例完整留白展示测试",
+                "lat": None,
+                "lon": None,
+            }
+            art_meta: dict = {}
+            idx = rdp.render_e6_indexed(
+                item,
+                orientation="landscape",
+                creative_settings={
+                    "framing_mode": "portrait_contain",
+                    "art_style": "ukiyoe",
+                    "art_engine": "local",
+                    "art_intensity": "medium",
+                },
+                allow_ai_call=False,
+                art_meta_out=art_meta,
+            )
+            self.assertEqual(art_meta.get("framing_applied"), "contain")
+            # 左右留空区应严格为 E6 调色板纯白（索引 1），不带浮世绘纸纹噪点
+            self.assertEqual(idx.getpixel((10, 100)), 1)
+            self.assertEqual(idx.getpixel((790, 200)), 1)
+            # 中央画面区有非白像素（说明原图完整渲染在中间）
+            center_non_white = sum(1 for y in range(20, 380, 10) for x in range(320, 480, 10) if idx.getpixel((x, y)) != 1)
+            self.assertGreater(center_non_white, 50)
+
     def test_saliency_crop_tracks_focal_subject(self):
         # 构造左偏高频主体 + 右侧纯色空白，验证智能裁切窗口偏向左侧主体而非盲目居中
         img = Image.new("RGB", (1200, 400), (200, 205, 210))

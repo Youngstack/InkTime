@@ -92,7 +92,7 @@ VALID_ART_INTENSITIES = tuple(item["id"] for item in UI_ART_INTENSITIES)
 
 DEFAULT_CREATIVE_SETTINGS: Dict[str, Any] = {
     "display_source": "photos",
-    "framing_mode": "smart_mat",
+    "framing_mode": "portrait_contain",
     "painting_genre": "all",
     "painting_enhance": "medium",
     "art_style": "none",
@@ -117,8 +117,8 @@ def normalize_creative_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]
     if src in ("photos", "paintings", "mixed"):
         out["display_source"] = src
 
-    fmode = str(raw.get("framing_mode", out["framing_mode"]) or "smart_mat").strip().lower()
-    if fmode in ("smart_mat", "museum_mat", "smart_cover", "cover", "contain"):
+    fmode = str(raw.get("framing_mode", out["framing_mode"]) or "portrait_contain").strip().lower()
+    if fmode in ("portrait_contain", "contain", "smart_mat", "museum_mat", "smart_cover", "cover"):
         out["framing_mode"] = fmode
 
     pgenre = str(raw.get("painting_genre", out["painting_genre"]) or "all").strip().lower()
