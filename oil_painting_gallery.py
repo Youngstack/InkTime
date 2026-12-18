@@ -90,8 +90,9 @@ VALID_FRAMING_MODES = tuple(dict.fromkeys(tuple(x["id"] for x in UI_FRAMING_MODE
 VALID_PAINTING_GENRES = tuple(x["id"] for x in UI_PAINTING_GENRES)
 
 MUSEUM_HEADERS = {
-    "User-Agent": "InkTimePhotoPainter/2.1 (https://github.com/Youngstack/InkTime; open-source e-ink gallery)",
-    "AIC-User-Agent": "InkTimePhotoPainter/2.1 (https://github.com/Youngstack/InkTime)",
+    "User-Agent": "InkTimePhotoPainterBot/2.1 (https://github.com/Youngstack/InkTime; open-source e-ink gallery)",
+    "Api-User-Agent": "InkTimePhotoPainterBot/2.1 (https://github.com/Youngstack/InkTime; open-source e-ink gallery)",
+    "AIC-User-Agent": "InkTimePhotoPainterBot/2.1 (https://github.com/Youngstack/InkTime)",
     "Accept": "application/json, image/jpeg, image/png, */*",
 }
 
@@ -958,14 +959,10 @@ _WIKIMEDIA_SKIP_WORDS = (
     "coin",
     "medal",
     "banknote",
-    "building",
-    "exterior",
-    "interior",
-    "museum",
-    "gallery",
     "book_cover",
     "title_page",
     "frame_detail",
+    "logo",
 )
 
 
@@ -991,7 +988,7 @@ def _resolve_wikimedia_image_url(query: str, timeout: float = 12.0) -> Tuple[Opt
                 "gsrlimit": "8",
                 "prop": "imageinfo",
                 "iiprop": "url|size|mime",
-                "iiurlwidth": "1280",
+                "iiurlwidth": "960",
             },
             headers=MUSEUM_HEADERS,
             timeout=timeout,
@@ -1268,8 +1265,20 @@ _ZH_TO_EN_ART_DICT: Tuple[Tuple[str, str], ...] = (
     ("大碗岛的星期天下午", "Sunday on La Grande Jatte Seurat"),
     ("阿尔勒的卧室", "The Bedroom Van Gogh"),
     ("日出印象", "Impression Sunrise Monet"),
-    ("最后的晚餐", "Last Supper"),
-    ("蒙娜丽莎", "Mona Lisa"),
+    ("最后的晚餐", "The Last Supper Leonardo"),
+    ("蒙娜丽莎", "Mona Lisa Leonardo"),
+    ("维纳斯的诞生", "The Birth of Venus Botticelli"),
+    ("自由引导人民", "Liberty Leading the People Delacroix"),
+    ("雅典学院", "The School of Athens Raphael"),
+    ("倒牛奶的女仆", "The Milkmaid Vermeer"),
+    ("神奈川冲浪里", "The Great Wave off Kanagawa Hokusai"),
+    ("记忆的永恒", "The Persistence of Memory Dali"),
+    ("煎饼磨坊的舞会", "Bal du moulin de la Galette Renoir"),
+    ("草地上的午餐", "Le Dejeuner sur l'herbe Manet"),
+    ("清明上河图", "Along the River During the Qingming Festival"),
+    ("千里江山图", "A Thousand Li of Rivers and Mountains"),
+    ("富春山居图", "Dwelling in the Fuchun Mountains"),
+    ("宫娥", "Las Meninas Velazquez"),
     ("星月夜", "Starry Night Van Gogh"),
     ("星空", "Starry Night Van Gogh"),
     ("向日葵", "Sunflowers Van Gogh"),
@@ -1282,6 +1291,7 @@ _ZH_TO_EN_ART_DICT: Tuple[Tuple[str, str], ...] = (
     ("撑阳伞的女人", "Woman with a Parasol Monet"),
     ("鲁昂大教堂", "Rouen Cathedral Monet"),
     ("夜游者", "Nighthawks Hopper"),
+    ("夜鹰", "Nighthawks Hopper"),
     ("拾穗者", "The Gleaners Millet"),
     ("夜巡", "Night Watch Rembrandt"),
     ("呐喊", "The Scream Munch"),
@@ -1292,6 +1302,8 @@ _ZH_TO_EN_ART_DICT: Tuple[Tuple[str, str], ...] = (
     ("巴别塔", "Tower of Babel Bruegel"),
     ("收割者", "The Harvesters Bruegel"),
     ("大溪地", "Tahiti Gauguin"),
+    ("克里姆特的吻", "The Kiss Klimt"),
+    ("吻", "The Kiss Klimt"),
     ("莫奈", "Monet"),
     ("梵高", "Van Gogh"),
     ("雷诺阿", "Renoir"),
@@ -1318,6 +1330,10 @@ _ZH_TO_EN_ART_DICT: Tuple[Tuple[str, str], ...] = (
     ("戈雅", "Goya"),
     ("卡拉瓦乔", "Caravaggio"),
     ("马蒂斯", "Matisse"),
+    ("波提切利", "Botticelli"),
+    ("德拉克洛瓦", "Delacroix"),
+    ("达芬奇", "Leonardo da Vinci"),
+    ("葛饰北斋", "Hokusai"),
     ("海景", "seascape ocean"),
     ("日落", "sunset"),
     ("雪景", "winter snow"),
@@ -1391,6 +1407,24 @@ def _translate_query_to_english(
     return q
 
 
+_QUERY_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "over", "into", "under", "near", "about",
+    "oil", "canvas", "painting", "paintings", "artwork", "work", "art", "picture",
+})
+
+
+def _is_title_or_artist_relevant(query_en: str, title_en: str, artist_en: str) -> bool:
+    """校验博物馆返回的画作标题/画家是否真的与用户检索词相关，防止全文检索命中无关作品（如只含 pearl/earring 注释的无关肖像）。"""
+    raw_tokens = re.findall(r"[a-zA-Z]{3,}", str(query_en or "").lower())
+    core = list(dict.fromkeys(t for t in raw_tokens if t not in _QUERY_STOPWORDS))
+    if not core:
+        return True
+    hay = f"{title_en} {artist_en}".lower()
+    hits = sum(1 for tok in core if tok in hay)
+    min_hits = 2 if len(core) >= 3 else 1
+    return hits >= min_hits
+
+
 def _extract_cma_artist_name(row: Dict[str, Any]) -> str:
     creators = row.get("creators") or []
     if isinstance(creators, list) and creators:
@@ -1414,6 +1448,7 @@ def _search_cma_oil_paintings(
     limit: int = 3,
     skip: int = 0,
     strict_oil: bool = True,
+    verify_relevance: bool = False,
     api_channels: Optional[Sequence[Dict[str, Any]]] = None,
     cache_dir: Optional[Path] = None,
     genre_hint: str = "landscape",
@@ -1487,6 +1522,8 @@ def _search_cma_oil_paintings(
 
             title_en = str(row.get("title") or "Untitled").strip()
             artist_en = _extract_cma_artist_name(row)
+            if verify_relevance and not _is_title_or_artist_relevant(query_en, title_en, artist_en):
+                continue
             year_str = str(row.get("creation_date") or "").strip()[:12]
             tr = _translate_painting_meta_with_gemini(title_en, artist_en, year_str, api_channels or ())
             if tr:
@@ -1513,7 +1550,7 @@ def _search_cma_oil_paintings(
                 "preferred_orientation": "landscape",
                 "description_zh": desc_zh,
             }
-            p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+            p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir, timeout=14.0)
             if p is not None:
                 new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
                 new_entry["is_cached"] = True
@@ -1626,6 +1663,8 @@ def _search_met_oil_paintings(
     disliked_ids: set[str],
     limit: int = 3,
     offset: int = 0,
+    verify_relevance: bool = False,
+    max_candidates: int = 12,
     api_channels: Optional[Sequence[Dict[str, Any]]] = None,
     cache_dir: Optional[Path] = None,
     genre_hint: str = "classical_modern",
@@ -1634,7 +1673,7 @@ def _search_met_oil_paintings(
     """
     从纽约大都会博物馆 (Met Museum) 检索公有领域油画并下载缓存：
     - 使用 2026 年新版分页检索接口 /public/collection/v1.1/search（旧版 /v1/search 已下线返回 410）；
-    - 对象详情请求做温和节流（防触发 Imperva 403 限流）。
+    - 对象详情请求做温和节流（防触发 Imperva 403 限流），并支持标题/画家相关性校验防止搜到无关作品。
     """
     if cache_dir is None:
         return []
@@ -1650,7 +1689,7 @@ def _search_met_oil_paintings(
                 "offset": max(0, int(offset)),
             },
             headers=MUSEUM_HEADERS,
-            timeout=14.0,
+            timeout=12.0,
         )
         # 兼容部分旧环境/代理：仅在 404 时尝试一次 v1 路径
         if resp.status_code == 404:
@@ -1658,7 +1697,7 @@ def _search_met_oil_paintings(
                 "https://collectionapi.metmuseum.org/public/collection/v1/search",
                 params={"hasImages": "true", "medium": "Paintings", "q": query_en},
                 headers=MUSEUM_HEADERS,
-                timeout=14.0,
+                timeout=12.0,
             )
         if resp.status_code != 200:
             if errors is not None:
@@ -1666,8 +1705,7 @@ def _search_met_oil_paintings(
             return []
         obj_ids = resp.json().get("objectIDs") or []
         consecutive_403 = 0
-        # 最多检查 16 个对象，控制单次搜索延迟与限流安全
-        for idx, oid in enumerate(obj_ids[:16]):
+        for idx, oid in enumerate(obj_ids[: max(4, int(max_candidates))]):
             if len(found) >= limit:
                 break
             pid = f"met_{oid}"
@@ -1679,7 +1717,7 @@ def _search_met_oil_paintings(
                 r_obj = requests.get(
                     f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{oid}",
                     headers=MUSEUM_HEADERS,
-                    timeout=10.0,
+                    timeout=8.0,
                 )
                 if r_obj.status_code in (403, 429):
                     consecutive_403 += 1
@@ -1705,6 +1743,9 @@ def _search_met_oil_paintings(
 
                 title_en = str(obj.get("title") or "Untitled").strip()
                 artist_en = str(obj.get("artistDisplayName") or "佚名画家").strip() or "佚名画家"
+                if verify_relevance and not _is_title_or_artist_relevant(query_en, title_en, artist_en):
+                    continue
+
                 year_str = str(obj.get("objectDate") or "").strip()[:12]
                 tr = _translate_painting_meta_with_gemini(title_en, artist_en, year_str, api_channels or ())
                 if tr:
@@ -1730,7 +1771,7 @@ def _search_met_oil_paintings(
                     "preferred_orientation": "landscape",
                     "description_zh": desc_zh,
                 }
-                p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+                p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir, timeout=14.0)
                 if p is not None:
                     new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
                     new_entry["is_cached"] = True
@@ -1743,6 +1784,192 @@ def _search_met_oil_paintings(
     except Exception as exc:
         if errors is not None:
             errors.append(f"Met 检索异常：{exc}")
+    return found
+
+
+_WIKI_ART_KEYWORDS = (
+    "painting",
+    "painter",
+    "oil on",
+    "canvas",
+    "fresco",
+    "woodblock",
+    "artwork",
+    "portrait",
+    "watercolor",
+    "masterpiece",
+    "trony",
+    "tronie",
+    "mural",
+    "still life",
+    "landscape",
+    "油画",
+    "画作",
+    "绘画",
+    "名画",
+    "画家",
+    "肖像画",
+    "壁画",
+    "水墨",
+    "国画",
+    "版画",
+    "藏于",
+    "藏於",
+    "博物馆",
+    "美術館",
+    "美术馆",
+)
+_WIKI_NON_ART_TITLE_HINTS = (
+    "(film)",
+    "(movie)",
+    "(novel)",
+    "(song)",
+    "(album)",
+    "(tv",
+    "(play)",
+    "(电影)",
+    "(電影)",
+    "(小说)",
+    "(小說)",
+    "(歌曲)",
+)
+
+
+def _search_wikipedia_masterpieces(
+    raw_query: str,
+    query_en: str,
+    existing_ids: set[str],
+    disliked_ids: set[str],
+    limit: int = 2,
+    api_channels: Optional[Sequence[Dict[str, Any]]] = None,
+    cache_dir: Optional[Path] = None,
+    genre_hint: str = "classical_modern",
+    errors: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    通过维基百科 PageImages API（仅限 pilicense=free 公有领域/开放许可图）精准命中具体名画原图：
+    - 搜《戴珍珠耳环的少女》《星月夜》《蒙娜丽莎》《呐喊》《维纳斯的诞生》《清明上河图》等跨馆世界名画时，
+      1 秒直出权威条目主图，不依赖单个博物馆是否收藏该画。
+    """
+    if cache_dir is None:
+        return []
+    found: List[Dict[str, Any]] = []
+    targets: List[Tuple[str, str]] = []
+    if query_en:
+        targets.append(("en", query_en))
+    if raw_query and _contains_cjk(raw_query):
+        targets.append(("zh", raw_query))
+
+    seen_img_urls: set[str] = set()
+    for lang, q_str in targets:
+        if len(found) >= limit:
+            break
+        try:
+            resp = requests.get(
+                f"https://{lang}.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "format": "json",
+                    "generator": "search",
+                    "gsrsearch": q_str,
+                    "gsrlimit": "5",
+                    "prop": "pageimages|extracts",
+                    "piprop": "thumbnail|name",
+                    "pithumbsize": "960",
+                    "pilicense": "free",
+                    "exintro": "1",
+                    "explaintext": "1",
+                    "exsentences": "2",
+                },
+                headers=MUSEUM_HEADERS,
+                timeout=12.0,
+            )
+            if resp.status_code != 200:
+                if errors is not None:
+                    errors.append(f"Wikipedia({lang}) HTTP {resp.status_code}")
+                continue
+            pages = list(((resp.json().get("query") or {}).get("pages") or {}).values())
+            pages.sort(key=lambda p: int(p.get("index", 999)))
+            for page in pages:
+                if len(found) >= limit:
+                    break
+                page_id = page.get("pageid")
+                if not page_id:
+                    continue
+                pid = f"wiki_{lang}_{page_id}"
+                if pid in existing_ids or pid in disliked_ids:
+                    continue
+
+                title_raw = str(page.get("title") or "").strip()
+                low_title = title_raw.lower()
+                if any(bad in low_title for bad in _WIKI_NON_ART_TITLE_HINTS):
+                    continue
+
+                thumb = page.get("thumbnail") or {}
+                img_url = str(thumb.get("source") or "").strip()
+                if not img_url.startswith("http") or ".svg" in img_url.lower():
+                    continue
+                tw = int(thumb.get("width") or 0)
+                th = int(thumb.get("height") or 0)
+                if tw < 260 or th < 220:
+                    continue
+                page_img_name = str(page.get("pageimage") or "").lower()
+                if any(bad in page_img_name for bad in _WIKIMEDIA_SKIP_WORDS):
+                    continue
+                if img_url in seen_img_urls:
+                    continue
+
+                extract = str(page.get("extract") or "").strip()
+                combined_low = f"{title_raw} {extract}".lower()
+                if not any(k in combined_low for k in _WIKI_ART_KEYWORDS):
+                    continue
+
+                m_year = re.search(r"\b(1[3-9]\d{2}|20[0-2]\d)\b", extract)
+                year_str = m_year.group(1) if m_year else ""
+                if lang == "zh":
+                    clean_zh_title = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title_raw).strip()
+                    title_zh = f"《{clean_zh_title[:24]}》" if not clean_zh_title.startswith("《") else clean_zh_title[:26]
+                    artist_zh = "世界名家"
+                    desc_zh = extract.split("。")[0].strip()[:44] + ("。" if extract else "")
+                    tr = _translate_painting_meta_with_gemini(title_raw, extract[:120], year_str, api_channels or ())
+                    if tr:
+                        title_zh, artist_zh, desc_zh = tr
+                else:
+                    tr = _translate_painting_meta_with_gemini(title_raw, extract[:120], year_str, api_channels or ())
+                    if tr:
+                        title_zh, artist_zh, desc_zh = tr
+                    else:
+                        title_zh = f"《{raw_query[:20]}》" if _contains_cjk(raw_query) else f"《{title_raw[:24]}》"
+                        artist_zh = "世界名家"
+                        desc_zh = f"收录于维基共享公有领域馆藏的世界经典名画（{year_str or '经典年代'}）。"
+
+                new_entry: Dict[str, Any] = {
+                    "id": pid,
+                    "source": "wikimedia",
+                    "source_id": int(page_id),
+                    "image_url": img_url,
+                    "title_en": title_raw[:80],
+                    "artist_en": artist_zh[:50],
+                    "title_zh": title_zh,
+                    "artist_zh": artist_zh,
+                    "year": year_str,
+                    "museum_zh": "维基百科名画馆藏",
+                    "genre": genre_hint,
+                    "preferred_orientation": "landscape" if tw >= th else "portrait",
+                    "description_zh": desc_zh,
+                }
+                p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir, timeout=14.0)
+                if p is not None:
+                    new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
+                    new_entry["is_cached"] = True
+                    existing_ids.add(pid)
+                    seen_img_urls.add(img_url)
+                    found.append(new_entry)
+                elif errors is not None and dl_err:
+                    errors.append(f"Wikipedia {pid}: {dl_err}")
+        except Exception as exc:
+            if errors is not None:
+                errors.append(f"Wikipedia({lang}) 检索异常：{exc}")
     return found
 
 
@@ -1764,30 +1991,43 @@ def _search_wikimedia_oil_paintings(
         return []
     found: List[Dict[str, Any]] = []
     try:
-        search_term = query_en if ("painting" in query_en.lower() or "oil" in query_en.lower()) else f"{query_en} painting"
-        resp = requests.get(
-            "https://commons.wikimedia.org/w/api.php",
-            params={
-                "action": "query",
-                "format": "json",
-                "generator": "search",
-                "gsrnamespace": "6",
-                "gsrsearch": f"{search_term} filetype:bitmap",
-                "gsrlimit": str(min(20, max(10, limit * 5))),
-                "gsroffset": str(max(0, int(offset))),
-                "prop": "imageinfo",
-                "iiprop": "url|size|mime|extmetadata",
-                "iiurlwidth": "1280",
-            },
-            headers=MUSEUM_HEADERS,
-            timeout=14.0,
-        )
-        if resp.status_code != 200:
-            if errors is not None:
-                errors.append(f"Wikimedia 搜索 HTTP {resp.status_code}")
-            return []
-        pages = list(((resp.json().get("query") or {}).get("pages") or {}).values())
-        pages.sort(key=lambda p: int(p.get("index", 999)))
+        words = query_en.split()
+        # 仅在短词（1~2 词，如 "Monet"）且未含 painting/oil 时补充 painting；长画名直接检索避免过严 AND 过滤
+        if len(words) <= 2 and "painting" not in query_en.lower() and "oil" not in query_en.lower():
+            search_term = f"{query_en} painting"
+        else:
+            search_term = query_en
+
+        def _query_wm(term: str) -> List[Dict[str, Any]]:
+            resp = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "format": "json",
+                    "generator": "search",
+                    "gsrnamespace": "6",
+                    "gsrsearch": f"{term} filetype:bitmap",
+                    "gsrlimit": str(min(20, max(10, limit * 5))),
+                    "gsroffset": str(max(0, int(offset))),
+                    "prop": "imageinfo",
+                    "iiprop": "url|size|mime|extmetadata",
+                    "iiurlwidth": "960",
+                },
+                headers=MUSEUM_HEADERS,
+                timeout=14.0,
+            )
+            if resp.status_code != 200:
+                if errors is not None:
+                    errors.append(f"Wikimedia 搜索 HTTP {resp.status_code}")
+                return []
+            pages_list = list(((resp.json().get("query") or {}).get("pages") or {}).values())
+            pages_list.sort(key=lambda p: int(p.get("index", 999)))
+            return pages_list
+
+        pages = _query_wm(search_term)
+        if not pages and search_term != query_en:
+            pages = _query_wm(query_en)
+
         for page in pages:
             if len(found) >= limit:
                 break
@@ -1857,7 +2097,7 @@ def _search_wikimedia_oil_paintings(
                 "preferred_orientation": "landscape" if w >= h else "portrait",
                 "description_zh": desc_zh,
             }
-            p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+            p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir, timeout=14.0)
             if p is not None:
                 new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
                 new_entry["is_cached"] = True
@@ -1880,8 +2120,9 @@ def search_and_fetch_paintings(
     """
     按用户输入的油画名称或画家名（支持中文/英文）搜索并拉取公有领域油画到本地缓存：
     1. 自动匹配已有馆藏（若未下载则立即补下）；
-    2. 自动翻译中文关键词并按稳定性依次检索：克利夫兰艺术博物馆 (CMA) -> 大都会博物馆 (Met v1.1) -> 维基共享资源 (Wikimedia Commons)；
-    3. 自动跳过用户已 dislike 删除的黑名单作品。
+    2. 精准名画优先直查维基百科权威名画主图（pilicense=free），再按相关性依次补搜
+       克利夫兰艺术博物馆 (CMA) -> 大都会博物馆 (Met v1.1) -> 维基共享资源 (Wikimedia Commons)；
+    3. 自动跳过用户已 dislike 删除的黑名单作品，杜绝拉回无关画作。
     """
     raw_q = str(query or "").strip()
     if not raw_q:
@@ -1907,7 +2148,7 @@ def search_and_fetch_paintings(
         ).lower()
         if any(t in hay for t in q_tokens) or (en_tokens and all(t in hay for t in en_tokens[:2])):
             if not entry.get("is_cached"):
-                p, err = ensure_painting_downloaded(entry, cache_dir=cache_dir)
+                p, err = ensure_painting_downloaded(entry, cache_dir=cache_dir, timeout=14.0)
                 if p is not None:
                     entry["is_cached"] = True
                     catalog_dirty = True
@@ -1918,21 +2159,38 @@ def search_and_fetch_paintings(
 
     fetched: List[Dict[str, Any]] = []
 
-    # 1) 优先搜索克利夫兰艺术博物馆 (CMA, CC0 一步出图、无 Cloudflare 盾)
-    cma_hits = _search_cma_oil_paintings(
-        query_en=query_en,
-        existing_ids=existing_ids,
-        disliked_ids=disliked_ids,
-        limit=budget,
-        skip=0,
-        strict_oil=False,
-        api_channels=api_channels,
-        cache_dir=cache_dir,
-        errors=source_errors,
-    )
-    fetched.extend(cma_hits)
+    # 1) 精准名画检索优先走维基百科开放许可主图（如《戴珍珠耳环的少女》《星月夜》《蒙娜丽莎》《清明上河图》等，1 秒直出真迹）
+    is_specific_title = len(re.findall(r"[a-zA-Z]{3,}", query_en)) >= 2 or len(raw_q) >= 4
+    if is_specific_title:
+        wiki_hits = _search_wikipedia_masterpieces(
+            raw_query=raw_q,
+            query_en=query_en,
+            existing_ids=existing_ids,
+            disliked_ids=disliked_ids,
+            limit=min(2, budget),
+            api_channels=api_channels,
+            cache_dir=cache_dir,
+            errors=source_errors,
+        )
+        fetched.extend(wiki_hits)
 
-    # 2) 若数量不足，补搜纽约大都会博物馆 (Met v1.1)
+    # 2) 搜索克利夫兰艺术博物馆 (CMA, CC0 一步出图、开启相关性校验)
+    if len(fetched) < budget:
+        cma_hits = _search_cma_oil_paintings(
+            query_en=query_en,
+            existing_ids=existing_ids,
+            disliked_ids=disliked_ids,
+            limit=budget - len(fetched),
+            skip=0,
+            strict_oil=False,
+            verify_relevance=True,
+            api_channels=api_channels,
+            cache_dir=cache_dir,
+            errors=source_errors,
+        )
+        fetched.extend(cma_hits)
+
+    # 3) 若数量不足，补搜纽约大都会博物馆 (Met v1.1，开启标题/画家相关性校验并限制候选数防超时)
     if len(fetched) < budget:
         met_hits = _search_met_oil_paintings(
             query_en=query_en,
@@ -1940,13 +2198,15 @@ def search_and_fetch_paintings(
             disliked_ids=disliked_ids,
             limit=budget - len(fetched),
             offset=0,
+            verify_relevance=True,
+            max_candidates=8,
             api_channels=api_channels,
             cache_dir=cache_dir,
             errors=source_errors,
         )
         fetched.extend(met_hits)
 
-    # 3) 若仍不足（如搜《星月夜》《戴珍珠耳环的少女》《蒙娜丽莎》等跨馆名作），补搜 Wikimedia Commons
+    # 4) 若仍不足，补搜 Wikimedia Commons（覆盖跨馆油画多版本与高清局部/全景）
     if len(fetched) < budget:
         wm_hits = _search_wikimedia_oil_paintings(
             query_en=query_en,
