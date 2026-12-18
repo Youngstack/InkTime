@@ -21,6 +21,7 @@ import json
 import os
 import random
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -89,177 +90,23 @@ VALID_FRAMING_MODES = tuple(dict.fromkeys(tuple(x["id"] for x in UI_FRAMING_MODE
 VALID_PAINTING_GENRES = tuple(x["id"] for x in UI_PAINTING_GENRES)
 
 MUSEUM_HEADERS = {
-    "User-Agent": "InkTime-PhotoPainter/2.0 (Open-Source E-Ink Gallery Frame)",
-    "Accept": "application/json, image/jpeg, */*",
+    "User-Agent": "InkTimePhotoPainter/2.1 (https://github.com/Youngstack/InkTime; open-source e-ink gallery)",
+    "AIC-User-Agent": "InkTimePhotoPainter/2.1 (https://github.com/Youngstack/InkTime)",
+    "Accept": "application/json, image/jpeg, image/png, */*",
 }
 
 
 # ========== 21 幅经核验的 CC0 公有领域世界油画馆藏清单 ==========
+# 注：每幅均内置精确英文检索词 fallback_query，当单一博物馆图床限流/403 时自动从维基共享资源无损兜底拉取。
 
 CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
-    # --- 芝加哥艺术博物馆 (Art Institute of Chicago, CC0) ---
-    {
-        "id": "aic_27992",
-        "source": "aic",
-        "source_id": 27992,
-        "image_id": "2d484387-2509-5e8e-2c43-22f9981972eb",
-        "title_zh": "《大碗岛的星期天下午》",
-        "artist_zh": "乔治·修拉",
-        "year": "1884",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "post_impressionism",
-        "preferred_orientation": "landscape",
-        "description_zh": "数百万点彩原色在塞纳河畔交织出静谧午后，宛如天生为墨水屏点阵而生。",
-    },
-    {
-        "id": "aic_28560",
-        "source": "aic",
-        "source_id": 28560,
-        "image_id": "6644829f-f292-c5c4-a73c-0356a6fdbf0d",
-        "title_zh": "《在阿尔勒的卧室》",
-        "artist_zh": "文森特·梵高",
-        "year": "1889",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "post_impressionism",
-        "preferred_orientation": "landscape",
-        "description_zh": "明黄木床、蔚蓝墙壁与朱红床单，是梵高在南法阳光下亲手搭建的安宁避风港。",
-    },
-    {
-        "id": "aic_111628",
-        "source": "aic",
-        "source_id": 111628,
-        "image_id": "831a05de-d3f6-f4fa-a460-23008dd58dda",
-        "title_zh": "《夜鹰》",
-        "artist_zh": "爱德华·霍珀",
-        "year": "1942",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "classical_modern",
-        "preferred_orientation": "landscape",
-        "description_zh": "深夜街角灯火通明的小餐馆，将现代都市的孤独与静谧定格成永恒电影画面。",
-    },
-    {
-        "id": "aic_20684",
-        "source": "aic",
-        "source_id": 20684,
-        "image_id": "f8fd76e9-c396-5678-36ed-6a348c904d27",
-        "title_zh": "《雨天的巴黎街道》",
-        "artist_zh": "古斯塔夫·卡耶博特",
-        "year": "1877",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "impressionism",
-        "preferred_orientation": "landscape",
-        "description_zh": "细雨打湿巴黎鹅卵石街道，撑伞行人擦肩而过，透视如摄影般清冽克制。",
-    },
-    {
-        "id": "aic_14620",
-        "source": "aic",
-        "source_id": 14620,
-        "image_id": "b0effb1c-ff23-bbaa-f809-9fd94e31c1a0",
-        "title_zh": "《普维尔悬崖漫步》",
-        "artist_zh": "克劳德·莫奈",
-        "year": "1882",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "landscape",
-        "preferred_orientation": "landscape",
-        "description_zh": "诺曼底海风吹拂绿崖与白帆，轻快笔触让云影与裙摆一同在阳光里摇曳。",
-    },
-    {
-        "id": "aic_64818",
-        "source": "aic",
-        "source_id": 64818,
-        "image_id": "a38e2828-ec6f-ece1-a30f-70243449197b",
-        "title_zh": "《夏末的干草堆》",
-        "artist_zh": "克劳德·莫奈",
-        "year": "1890",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "landscape",
-        "preferred_orientation": "landscape",
-        "description_zh": "莫奈在吉维尼田野追逐同一堆麦垛的光线流转，留住夏末最温柔的金色余晖。",
-    },
-    {
-        "id": "aic_14624",
-        "source": "aic",
-        "source_id": 14624,
-        "image_id": "4c364c64-2108-4e19-5fc5-1ab26ba924a7",
-        "title_zh": "《秋日暮色干草堆》",
-        "artist_zh": "克劳德·莫奈",
-        "year": "1890",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "landscape",
-        "preferred_orientation": "landscape",
-        "description_zh": "夕阳把秋日草垛染成琥珀与靛紫，短暂天光在画布上化作浓烈诗意。",
-    },
-    {
-        "id": "aic_81545",
-        "source": "aic",
-        "source_id": 81545,
-        "image_id": "be0d3e50-a600-6f33-ea8f-16a34d892442",
-        "title_zh": "《雪景落日干草堆》",
-        "artist_zh": "克劳德·莫奈",
-        "year": "1890",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "landscape",
-        "preferred_orientation": "landscape",
-        "description_zh": "冬日薄雪覆盖田野，落日橙红与雪地冷蓝碰撞出静谧而温暖的寒冬微光。",
-    },
-    {
-        "id": "aic_16571",
-        "source": "aic",
-        "source_id": 16571,
-        "image_id": "0f1cc0e0-e42e-be16-3f71-2022da38cb93",
-        "title_zh": "《圣拉扎尔火车站》",
-        "artist_zh": "克劳德·莫奈",
-        "year": "1877",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "impressionism",
-        "preferred_orientation": "landscape",
-        "description_zh": "蒸汽与日光在玻璃铁架穹顶下升腾交融，工业时代也被莫奈画成了流动云海。",
-    },
-    {
-        "id": "aic_16568",
-        "source": "aic",
-        "source_id": 16568,
-        "image_id": "3c27b499-af56-f0d5-93b5-a7f2f1ad5813",
-        "title_zh": "《睡莲》",
-        "artist_zh": "克劳德·莫奈",
-        "year": "1906",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "impressionism",
-        "preferred_orientation": "landscape",
-        "description_zh": "画面舍去地平线，只剩水面浮莲与倒映云影，如一首没有边界的蓝绿交响。",
-    },
-    {
-        "id": "aic_14655",
-        "source": "aic",
-        "source_id": 14655,
-        "image_id": "",
-        "title_zh": "《露台上的两姐妹》",
-        "artist_zh": "皮埃尔-奥古斯特·雷诺阿",
-        "year": "1881",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "impressionism",
-        "preferred_orientation": "portrait",
-        "description_zh": "塞纳河畔露台繁花似锦，鲜红草帽与鲜活毛线篮映衬出明媚温柔的法式夏日。",
-    },
-    {
-        "id": "aic_6565",
-        "source": "aic",
-        "source_id": 6565,
-        "image_id": "",
-        "title_zh": "《美国哥特式》",
-        "artist_zh": "格兰特·伍德",
-        "year": "1930",
-        "museum_zh": "芝加哥艺术博物馆",
-        "genre": "classical_modern",
-        "preferred_orientation": "portrait",
-        "description_zh": "农舍尖顶窗前神情肃穆的父女，成为二十世纪最具辨识度的经典人物肖像。",
-    },
     # --- 纽约大都会艺术博物馆 (Metropolitan Museum of Art, CC0) ---
     {
         "id": "met_436535",
         "source": "met",
         "source_id": 436535,
         "image_id": "",
+        "fallback_query": "Vincent van Gogh Wheat Field with Cypresses Met 1889",
         "title_zh": "《麦田里的丝柏树》",
         "artist_zh": "文森特·梵高",
         "year": "1889",
@@ -273,6 +120,7 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "source": "met",
         "source_id": 437133,
         "image_id": "",
+        "fallback_query": "Claude Monet Garden at Sainte-Adresse 1867",
         "title_zh": "《圣阿德雷斯花园》",
         "artist_zh": "克劳德·莫奈",
         "year": "1867",
@@ -286,6 +134,7 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "source": "met",
         "source_id": 435809,
         "image_id": "",
+        "fallback_query": "Pieter Bruegel the Elder The Harvesters 1565",
         "title_zh": "《收割者》",
         "artist_zh": "老彼得·勃鲁盖尔",
         "year": "1565",
@@ -299,6 +148,7 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "source": "met",
         "source_id": 438817,
         "image_id": "",
+        "fallback_query": "Edgar Degas The Dance Class 1874 Metropolitan",
         "title_zh": "《舞蹈课》",
         "artist_zh": "埃德加·德加",
         "year": "1874",
@@ -312,6 +162,7 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "source": "met",
         "source_id": 437127,
         "image_id": "",
+        "fallback_query": "Claude Monet Bridge over a Pond of Water Lilies 1899",
         "title_zh": "《睡莲池上的桥》",
         "artist_zh": "克劳德·莫奈",
         "year": "1899",
@@ -325,6 +176,7 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "source": "met",
         "source_id": 438007,
         "image_id": "",
+        "fallback_query": "Claude Monet Path through the Irises 1914",
         "title_zh": "《鸢尾花小径》",
         "artist_zh": "克劳德·莫奈",
         "year": "1914",
@@ -338,6 +190,7 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "source": "met",
         "source_id": 437980,
         "image_id": "",
+        "fallback_query": "Vincent van Gogh Cypresses 1889 Metropolitan",
         "title_zh": "《丝柏树》",
         "artist_zh": "文森特·梵高",
         "year": "1889",
@@ -351,6 +204,7 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "source": "met",
         "source_id": 436532,
         "image_id": "",
+        "fallback_query": "Vincent van Gogh Self-Portrait with a Straw Hat 1887",
         "title_zh": "《戴草帽的自画像》",
         "artist_zh": "文森特·梵高",
         "year": "1887",
@@ -364,6 +218,7 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "source": "met",
         "source_id": 437881,
         "image_id": "",
+        "fallback_query": "Johannes Vermeer Young Woman with a Water Pitcher",
         "title_zh": "《持水壶的年轻女子》",
         "artist_zh": "约翰内斯·维米尔",
         "year": "1662",
@@ -371,6 +226,175 @@ CURATED_OIL_PAINTINGS: Tuple[Dict[str, Any], ...] = (
         "genre": "classical_modern",
         "preferred_orientation": "portrait",
         "description_zh": "清晨日光穿过荷兰彩色玻璃窗，为蓝黄衣裙与银质水壶镀上一层静谧珍珠光泽。",
+    },
+    # --- 芝加哥艺术博物馆馆藏名作 (AIC + Wikimedia Commons 自动兜底, CC0/PD) ---
+    {
+        "id": "aic_27992",
+        "source": "aic",
+        "source_id": 27992,
+        "image_id": "2d484387-2509-5e8e-2c43-22f9981972eb",
+        "fallback_query": "Georges Seurat A Sunday on La Grande Jatte 1884",
+        "title_zh": "《大碗岛的星期天下午》",
+        "artist_zh": "乔治·修拉",
+        "year": "1884",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "post_impressionism",
+        "preferred_orientation": "landscape",
+        "description_zh": "数百万点彩原色在塞纳河畔交织出静谧午后，宛如天生为墨水屏点阵而生。",
+    },
+    {
+        "id": "aic_28560",
+        "source": "aic",
+        "source_id": 28560,
+        "image_id": "6644829f-f292-c5c4-a73c-0356a6fdbf0d",
+        "fallback_query": "Vincent van Gogh The Bedroom 1889 Art Institute of Chicago",
+        "title_zh": "《在阿尔勒的卧室》",
+        "artist_zh": "文森特·梵高",
+        "year": "1889",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "post_impressionism",
+        "preferred_orientation": "landscape",
+        "description_zh": "明黄木床、蔚蓝墙壁与朱红床单，是梵高在南法阳光下亲手搭建的安宁避风港。",
+    },
+    {
+        "id": "aic_111628",
+        "source": "aic",
+        "source_id": 111628,
+        "image_id": "831a05de-d3f6-f4fa-a460-23008dd58dda",
+        "fallback_query": "Edward Hopper Nighthawks 1942",
+        "title_zh": "《夜鹰》",
+        "artist_zh": "爱德华·霍珀",
+        "year": "1942",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "classical_modern",
+        "preferred_orientation": "landscape",
+        "description_zh": "深夜街角灯火通明的小餐馆，将现代都市的孤独与静谧定格成永恒电影画面。",
+    },
+    {
+        "id": "aic_20684",
+        "source": "aic",
+        "source_id": 20684,
+        "image_id": "f8fd76e9-c396-5678-36ed-6a348c904d27",
+        "fallback_query": "Gustave Caillebotte Paris Street Rainy Day 1877",
+        "title_zh": "《雨天的巴黎街道》",
+        "artist_zh": "古斯塔夫·卡耶博特",
+        "year": "1877",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "impressionism",
+        "preferred_orientation": "landscape",
+        "description_zh": "细雨打湿巴黎鹅卵石街道，撑伞行人擦肩而过，透视如摄影般清冽克制。",
+    },
+    {
+        "id": "aic_14620",
+        "source": "aic",
+        "source_id": 14620,
+        "image_id": "b0effb1c-ff23-bbaa-f809-9fd94e31c1a0",
+        "fallback_query": "Claude Monet Cliff Walk at Pourville 1882",
+        "title_zh": "《普维尔悬崖漫步》",
+        "artist_zh": "克劳德·莫奈",
+        "year": "1882",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "landscape",
+        "preferred_orientation": "landscape",
+        "description_zh": "诺曼底海风吹拂绿崖与白帆，轻快笔触让云影与裙摆一同在阳光里摇曳。",
+    },
+    {
+        "id": "aic_64818",
+        "source": "aic",
+        "source_id": 64818,
+        "image_id": "a38e2828-ec6f-ece1-a30f-70243449197b",
+        "fallback_query": "Claude Monet Stacks of Wheat End of Summer 1890",
+        "title_zh": "《夏末的干草堆》",
+        "artist_zh": "克劳德·莫奈",
+        "year": "1890",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "landscape",
+        "preferred_orientation": "landscape",
+        "description_zh": "莫奈在吉维尼田野追逐同一堆麦垛的光线流转，留住夏末最温柔的金色余晖。",
+    },
+    {
+        "id": "aic_14624",
+        "source": "aic",
+        "source_id": 14624,
+        "image_id": "4c364c64-2108-4e19-5fc5-1ab26ba924a7",
+        "fallback_query": "Claude Monet Haystacks End of Day Autumn 1890",
+        "title_zh": "《秋日暮色干草堆》",
+        "artist_zh": "克劳德·莫奈",
+        "year": "1890",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "landscape",
+        "preferred_orientation": "landscape",
+        "description_zh": "夕阳把秋日草垛染成琥珀与靛紫，短暂天光在画布上化作浓烈诗意。",
+    },
+    {
+        "id": "aic_81545",
+        "source": "aic",
+        "source_id": 81545,
+        "image_id": "be0d3e50-a600-6f33-ea8f-16a34d892442",
+        "fallback_query": "Claude Monet Stacks of Wheat Sunset Snow Effect 1890",
+        "title_zh": "《雪景落日干草堆》",
+        "artist_zh": "克劳德·莫奈",
+        "year": "1890",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "landscape",
+        "preferred_orientation": "landscape",
+        "description_zh": "冬日薄雪覆盖田野，落日橙红与雪地冷蓝碰撞出静谧而温暖的寒冬微光。",
+    },
+    {
+        "id": "aic_16571",
+        "source": "aic",
+        "source_id": 16571,
+        "image_id": "0f1cc0e0-e42e-be16-3f71-2022da38cb93",
+        "fallback_query": "Claude Monet Arrival of the Normandy Train Gare Saint-Lazare 1877",
+        "title_zh": "《圣拉扎尔火车站》",
+        "artist_zh": "克劳德·莫奈",
+        "year": "1877",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "impressionism",
+        "preferred_orientation": "landscape",
+        "description_zh": "蒸汽与日光在玻璃铁架穹顶下升腾交融，工业时代也被莫奈画成了流动云海。",
+    },
+    {
+        "id": "aic_16568",
+        "source": "aic",
+        "source_id": 16568,
+        "image_id": "3c27b499-af56-f0d5-93b5-a7f2f1ad5813",
+        "fallback_query": "Claude Monet Water Lilies 1906 Art Institute of Chicago",
+        "title_zh": "《睡莲》",
+        "artist_zh": "克劳德·莫奈",
+        "year": "1906",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "impressionism",
+        "preferred_orientation": "landscape",
+        "description_zh": "画面舍去地平线，只剩水面浮莲与倒映云影，如一首没有边界的蓝绿交响。",
+    },
+    {
+        "id": "aic_14655",
+        "source": "aic",
+        "source_id": 14655,
+        "image_id": "",
+        "fallback_query": "Pierre-Auguste Renoir Two Sisters On the Terrace 1881",
+        "title_zh": "《露台上的两姐妹》",
+        "artist_zh": "皮埃尔-奥古斯特·雷诺阿",
+        "year": "1881",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "impressionism",
+        "preferred_orientation": "portrait",
+        "description_zh": "塞纳河畔露台繁花似锦，鲜红草帽与鲜活毛线篮映衬出明媚温柔的法式夏日。",
+    },
+    {
+        "id": "aic_6565",
+        "source": "aic",
+        "source_id": 6565,
+        "image_id": "",
+        "fallback_query": "Grant Wood American Gothic 1930",
+        "title_zh": "《美国哥特式》",
+        "artist_zh": "格兰特·伍德",
+        "year": "1930",
+        "museum_zh": "芝加哥艺术博物馆",
+        "genre": "classical_modern",
+        "preferred_orientation": "portrait",
+        "description_zh": "农舍尖顶窗前神情肃穆的父女，成为二十世纪最具辨识度的经典人物肖像。",
     },
 )
 
@@ -920,6 +944,87 @@ def list_paintings(
     return liked_group + other_group
 
 
+_AIC_IIIF_BLOCKED_UNTIL: float = 0.0
+_WIKIMEDIA_SKIP_WORDS = (
+    "signature",
+    "gravestone",
+    "grave",
+    "tomb",
+    "statue",
+    "plaque",
+    "map",
+    "diagram",
+    "stamp",
+    "coin",
+    "medal",
+    "banknote",
+    "building",
+    "exterior",
+    "interior",
+    "museum",
+    "gallery",
+    "book_cover",
+    "title_page",
+    "frame_detail",
+)
+
+
+def _strip_html_tags(text: str) -> str:
+    clean = re.sub(r"<[^>]+>", " ", str(text or ""))
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+def _resolve_wikimedia_image_url(query: str, timeout: float = 12.0) -> Tuple[Optional[str], str]:
+    """通过维基共享资源 (Wikimedia Commons API) 查找对应公有领域名画的高清 JPEG 缩略图。"""
+    q = str(query or "").strip()
+    if not q:
+        return None, "缺少 Wikimedia 检索词"
+    try:
+        resp = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrnamespace": "6",
+                "gsrsearch": f"{q} filetype:bitmap",
+                "gsrlimit": "8",
+                "prop": "imageinfo",
+                "iiprop": "url|size|mime",
+                "iiurlwidth": "1280",
+            },
+            headers=MUSEUM_HEADERS,
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return None, f"Wikimedia API HTTP {resp.status_code}"
+        pages = list(((resp.json().get("query") or {}).get("pages") or {}).values())
+        pages.sort(key=lambda p: int(p.get("index", 999)))
+        for page in pages:
+            title = str(page.get("title") or "").lower()
+            if any(bad in title for bad in _WIKIMEDIA_SKIP_WORDS):
+                continue
+            infos = page.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            mime = str(info.get("mime") or "").lower()
+            if mime not in ("image/jpeg", "image/png"):
+                continue
+            w = int(info.get("width") or 0)
+            h = int(info.get("height") or 0)
+            if w < 400 or h < 300:
+                continue
+            thumb_url = str(info.get("thumburl") or "").strip()
+            raw_url = str(info.get("url") or "").strip()
+            chosen = thumb_url or raw_url
+            if chosen.startswith("http"):
+                return chosen, ""
+        return None, "Wikimedia 未找到匹配的高清油画图"
+    except Exception as exc:
+        return None, f"Wikimedia 请求失败：{exc}"
+
+
 def _resolve_aic_image_url(entry: Dict[str, Any], timeout: float = 12.0) -> Tuple[Optional[str], str]:
     """解析芝加哥艺术博物馆 IIIF 高清图地址。"""
     image_id = str(entry.get("image_id") or "").strip()
@@ -942,25 +1047,66 @@ def _resolve_aic_image_url(entry: Dict[str, Any], timeout: float = 12.0) -> Tupl
 
 
 def _resolve_met_image_url(entry: Dict[str, Any], timeout: float = 12.0) -> Tuple[Optional[str], str]:
-    """解析纽约大都会博物馆 CC0 高清图地址。"""
+    """解析纽约大都会博物馆 CC0 高清图地址（带 429/403 温和退避重试）。"""
     existing = str(entry.get("image_url") or "").strip()
     if existing.startswith("http"):
         return existing, ""
     source_id = entry.get("source_id")
     if not source_id:
         return None, "Met 作品缺少 source_id"
-    resp = requests.get(
-        f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{source_id}",
-        headers=MUSEUM_HEADERS,
-        timeout=timeout,
-    )
-    resp.raise_for_status()
+    url = f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{source_id}"
+    resp = None
+    for attempt in range(2):
+        resp = requests.get(url, headers=MUSEUM_HEADERS, timeout=timeout)
+        if resp.status_code in (403, 429, 502, 503, 504) and attempt == 0:
+            time.sleep(1.0)
+            continue
+        break
+    assert resp is not None
+    if resp.status_code != 200:
+        return None, f"Met 对象接口 HTTP {resp.status_code}"
     data = resp.json()
     img_url = str(data.get("primaryImageSmall") or data.get("primaryImage") or "").strip()
     if not img_url:
         return None, f"Met 作品 {source_id} 未提供开放下载图"
     entry["image_url"] = img_url
     return img_url, ""
+
+
+def _download_image_to_cache(
+    url: str,
+    target: Path,
+    entry: Dict[str, Any],
+    timeout: float = 20.0,
+) -> Tuple[Optional[Path], str, int]:
+    """下载单张图片并校验/缩放后原子落盘，返回 (path_or_None, err_msg, http_status)。"""
+    try:
+        r = requests.get(url, headers=MUSEUM_HEADERS, timeout=timeout)
+        status = int(getattr(r, "status_code", 0) or 0)
+        if status != 200 or not r.content:
+            return None, f"HTTP {status}", status
+        ctype = str((getattr(r, "headers", None) or {}).get("Content-Type") or "").lower()
+        if "text/html" in ctype or r.content[:15].lstrip().startswith(b"<!DOCTYPE"):
+            return None, "图床返回 HTML 拦截页", status
+        with Image.open(io.BytesIO(r.content)) as im:
+            rgb = ImageOps.exif_transpose(im).convert("RGB")
+            w, h = rgb.size
+            if w < 180 or h < 180:
+                return None, f"图片分辨率过低 ({w}x{h})", status
+            # 控制单张缓存长边 <= 1400px，兼顾清晰度与 NAS 空间
+            if max(w, h) > 1400:
+                rgb.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+                w, h = rgb.size
+            tmp = target.with_suffix(".jpg.tmp")
+            rgb.save(tmp, format="JPEG", quality=92, optimize=True)
+            os.replace(tmp, target)
+            entry["width"] = w
+            entry["height"] = h
+            entry["orientation"] = "landscape" if w >= h else "portrait"
+            entry["cached_at"] = dt.datetime.now().isoformat(timespec="seconds")
+            return target, "", status
+    except Exception as exc:
+        return None, str(exc), 0
 
 
 def ensure_painting_downloaded(
@@ -971,7 +1117,10 @@ def ensure_painting_downloaded(
     """
     确保指定油画已下载到本地 /data/paintings_cache/{id}.jpg；
     已存在则直接命中缓存（0 网络请求）。
+    当 AIC IIIF 图床触发 Cloudflare 403 或单一博物馆限流时，自动通过 Wikimedia Commons 无损兜底。
     """
+    global _AIC_IIIF_BLOCKED_UNTIL
+
     cache_dir.mkdir(parents=True, exist_ok=True)
     pid = str(entry["id"])
     target = cache_dir / f"{pid}.jpg"
@@ -980,54 +1129,67 @@ def ensure_painting_downloaded(
 
     source = str(entry.get("source") or "aic").strip().lower()
     urls_to_try: List[str] = []
+    last_err = "下载图片失败"
+
+    # 若已有可用直链（如 CMA / Wikimedia / 已解析的 Met 或兜底直链），优先尝试
+    preset_url = str(entry.get("image_url") or "").strip()
+    if preset_url.startswith("http"):
+        urls_to_try.append(preset_url)
+    fallback_url = str(entry.get("fallback_image_url") or "").strip()
+    if fallback_url.startswith("http") and fallback_url not in urls_to_try:
+        urls_to_try.append(fallback_url)
+
     try:
         if source == "aic":
-            u, err = _resolve_aic_image_url(entry, timeout=min(timeout, 12.0))
-            if err or not u:
-                return None, err or "无法获取 AIC 图片链接"
-            urls_to_try.append(u)
-            # 若 1200px 尺寸失败，自动回退 843px
-            if "/full/1200,/" in u:
-                urls_to_try.append(u.replace("/full/1200,/", "/full/843,/"))
-        elif source == "met":
+            # 若近期已确认 www.artic.edu/iiif 返回 Cloudflare 403，直接跳过无效重试走兜底
+            if time.time() >= _AIC_IIIF_BLOCKED_UNTIL:
+                u, err = _resolve_aic_image_url(entry, timeout=min(timeout, 12.0))
+                if u and u not in urls_to_try:
+                    urls_to_try.append(u)
+                    if "/full/1200,/" in u:
+                        urls_to_try.append(u.replace("/full/1200,/", "/full/843,/"))
+                elif err:
+                    last_err = err
+            else:
+                last_err = "AIC IIIF 图床触发 Cloudflare 403"
+        elif source == "met" and not urls_to_try:
             u, err = _resolve_met_image_url(entry, timeout=min(timeout, 12.0))
-            if err or not u:
-                return None, err or "无法获取 Met 图片链接"
-            urls_to_try.append(u)
-        else:
-            u = str(entry.get("image_url") or "").strip()
             if u:
                 urls_to_try.append(u)
+            elif err:
+                last_err = err
     except Exception as exc:
-        return None, f"请求博物馆元数据失败：{exc}"
+        last_err = f"请求博物馆元数据失败：{exc}"
 
-    last_err = "下载图片失败"
     for url in urls_to_try:
-        try:
-            r = requests.get(url, headers=MUSEUM_HEADERS, timeout=timeout)
-            if r.status_code != 200 or not r.content:
-                last_err = f"HTTP {r.status_code}"
-                continue
-            with Image.open(io.BytesIO(r.content)) as im:
-                rgb = ImageOps.exif_transpose(im).convert("RGB")
-                w, h = rgb.size
-                if w < 180 or h < 180:
-                    last_err = f"图片分辨率过低 ({w}x{h})"
-                    continue
-                # 控制单张缓存长边 <= 1400px，兼顾清晰度与 NAS 空间
-                if max(w, h) > 1400:
-                    rgb.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
-                    w, h = rgb.size
-                tmp = target.with_suffix(".jpg.tmp")
-                rgb.save(tmp, format="JPEG", quality=92, optimize=True)
-                os.replace(tmp, target)
-                entry["width"] = w
-                entry["height"] = h
-                entry["orientation"] = "landscape" if w >= h else "portrait"
-                entry["cached_at"] = dt.datetime.now().isoformat(timespec="seconds")
-                return target, ""
-        except Exception as exc:
-            last_err = str(exc)
+        path, err, status = _download_image_to_cache(url, target, entry, timeout=timeout)
+        if path is not None:
+            return path, ""
+        last_err = err
+        if "artic.edu/iiif/" in url and status == 403:
+            # Cloudflare 拦截整个 AIC IIIF 域名，立即熔断 30 分钟并转入 Wikimedia 兜底
+            _AIC_IIIF_BLOCKED_UNTIL = time.time() + 1800.0
+            last_err = "AIC IIIF 图床 HTTP 403 (Cloudflare 拦截)"
+            break
+
+    # 兜底：若作品提供 fallback_query（或英文名），自动从 Wikimedia Commons 获取公有领域高清图
+    fb_query = str(entry.get("fallback_query") or "").strip()
+    if not fb_query and source in ("aic", "met"):
+        t_en = str(entry.get("title_en") or "").strip()
+        a_en = str(entry.get("artist_en") or "").strip()
+        if t_en:
+            fb_query = f"{a_en} {t_en}".strip()
+
+    if fb_query:
+        wm_url, wm_err = _resolve_wikimedia_image_url(fb_query, timeout=min(timeout, 12.0))
+        if wm_url:
+            path, dl_err, _ = _download_image_to_cache(wm_url, target, entry, timeout=timeout)
+            if path is not None:
+                entry["image_url"] = wm_url
+                return path, ""
+            last_err = f"{last_err}；Wikimedia 兜底下载失败：{dl_err}"
+        elif wm_err:
+            last_err = f"{last_err}；{wm_err}"
 
     return None, last_err
 
@@ -1081,16 +1243,24 @@ def _translate_painting_meta_with_gemini(
 
 
 _DISCOVERY_THEMES: Tuple[Tuple[str, str], ...] = (
-    ("oil on canvas impressionism landscape", "impressionism"),
-    ("oil on canvas Monet Renoir Degas", "impressionism"),
-    ("oil on canvas post impressionism Van Gogh", "post_impressionism"),
-    ("oil on canvas seascape ocean harbor boats", "landscape"),
-    ("oil on canvas countryside village river", "landscape"),
-    ("oil on canvas autumn forest mountain", "landscape"),
-    ("oil on canvas winter snow landscape", "landscape"),
-    ("oil on canvas sunset sky clouds", "landscape"),
-    ("oil on canvas still life flowers bouquet", "classical_modern"),
-    ("oil on canvas garden bridge meadow", "impressionism"),
+    ("Monet", "impressionism"),
+    ("Renoir", "impressionism"),
+    ("Degas", "impressionism"),
+    ("Pissarro", "impressionism"),
+    ("Van Gogh", "post_impressionism"),
+    ("Cezanne", "post_impressionism"),
+    ("Gauguin", "post_impressionism"),
+    ("Turner", "landscape"),
+    ("landscape", "landscape"),
+    ("seascape", "landscape"),
+    ("harbor", "landscape"),
+    ("garden", "impressionism"),
+    ("sunset", "landscape"),
+    ("winter snow", "landscape"),
+    ("autumn forest", "landscape"),
+    ("flowers", "classical_modern"),
+    ("still life", "classical_modern"),
+    ("river village", "landscape"),
 )
 
 _ZH_TO_EN_ART_DICT: Tuple[Tuple[str, str], ...] = (
@@ -1221,6 +1391,142 @@ def _translate_query_to_english(
     return q
 
 
+def _extract_cma_artist_name(row: Dict[str, Any]) -> str:
+    creators = row.get("creators") or []
+    if isinstance(creators, list) and creators:
+        first = creators[0]
+        if isinstance(first, dict):
+            raw = str(first.get("description") or first.get("name") or "").strip()
+        else:
+            raw = str(first or "").strip()
+        if raw:
+            # 去掉末尾国籍生卒年份括号，例如 "Claude Monet (French, 1840-1926)" -> "Claude Monet"
+            cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", raw).strip()
+            if cleaned:
+                return cleaned[:50]
+    return "佚名画家"
+
+
+def _search_cma_oil_paintings(
+    query_en: str,
+    existing_ids: set[str],
+    disliked_ids: set[str],
+    limit: int = 3,
+    skip: int = 0,
+    strict_oil: bool = True,
+    api_channels: Optional[Sequence[Dict[str, Any]]] = None,
+    cache_dir: Optional[Path] = None,
+    genre_hint: str = "landscape",
+    errors: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    从克利夫兰艺术博物馆 (Cleveland Museum of Art Open Access API, CC0) 检索公有领域油画：
+    单次请求直接返回标题/画家/年代与 CDN 直链（openaccess-cdn.clevelandart.org），无 Cloudflare 盾、速度极快。
+    """
+    if cache_dir is None:
+        return []
+    found: List[Dict[str, Any]] = []
+    try:
+        params: Dict[str, Any] = {
+            "q": query_en,
+            "cc0": "1",
+            "has_image": "1",
+            "type": "Painting",
+            "limit": min(25, max(12, limit * 6)),
+            "skip": max(0, int(skip)),
+        }
+        resp = requests.get(
+            "https://openaccess-api.clevelandart.org/api/artworks/",
+            params=params,
+            headers=MUSEUM_HEADERS,
+            timeout=14.0,
+        )
+        if resp.status_code != 200:
+            if errors is not None:
+                errors.append(f"CMA 搜索 HTTP {resp.status_code}")
+            return []
+        payload = resp.json()
+        rows = payload.get("data") if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+        for row in (rows or []):
+            if len(found) >= limit:
+                break
+            if not isinstance(row, dict):
+                continue
+            cid = row.get("id")
+            if not cid:
+                continue
+            lic = str(row.get("share_license_status") or "CC0").strip().upper()
+            if lic and lic != "CC0":
+                continue
+            images = row.get("images") or {}
+            web_img = images.get("web") if isinstance(images, dict) else None
+            print_img = images.get("print") if isinstance(images, dict) else None
+            img_url = str(
+                (web_img.get("url") if isinstance(web_img, dict) else "")
+                or (print_img.get("url") if isinstance(print_img, dict) else "")
+                or ""
+            ).strip()
+            if not img_url.startswith("http"):
+                continue
+
+            technique = str(row.get("technique") or "").lower()
+            art_type = str(row.get("type") or "").lower()
+            if strict_oil:
+                if (
+                    "oil" not in technique
+                    and "canvas" not in technique
+                    and "panel" not in technique
+                    and "tempera" not in technique
+                    and "painting" not in art_type
+                ):
+                    continue
+
+            pid = f"cma_{cid}"
+            if pid in existing_ids or pid in disliked_ids:
+                continue
+
+            title_en = str(row.get("title") or "Untitled").strip()
+            artist_en = _extract_cma_artist_name(row)
+            year_str = str(row.get("creation_date") or "").strip()[:12]
+            tr = _translate_painting_meta_with_gemini(title_en, artist_en, year_str, api_channels or ())
+            if tr:
+                title_zh, artist_zh, desc_zh = tr
+            else:
+                title_zh = f"《{title_en[:24]}》"
+                artist_zh = artist_en[:20]
+                desc_zh = f"{artist_zh}创作于 {year_str or '经典年代'} 的克利夫兰艺术博物馆馆藏油画。"
+
+            fallback_img = str(print_img.get("url") if isinstance(print_img, dict) else "").strip()
+            new_entry: Dict[str, Any] = {
+                "id": pid,
+                "source": "cma",
+                "source_id": int(cid),
+                "image_url": img_url,
+                "fallback_image_url": fallback_img if fallback_img != img_url else "",
+                "title_en": title_en[:80],
+                "artist_en": artist_en[:50],
+                "title_zh": title_zh,
+                "artist_zh": artist_zh,
+                "year": year_str,
+                "museum_zh": "克利夫兰艺术博物馆",
+                "genre": genre_hint,
+                "preferred_orientation": "landscape",
+                "description_zh": desc_zh,
+            }
+            p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+            if p is not None:
+                new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
+                new_entry["is_cached"] = True
+                existing_ids.add(pid)
+                found.append(new_entry)
+            elif errors is not None and dl_err:
+                errors.append(f"CMA {pid}: {dl_err}")
+    except Exception as exc:
+        if errors is not None:
+            errors.append(f"CMA 检索异常：{exc}")
+    return found
+
+
 def _search_aic_oil_paintings(
     query_en: str,
     existing_ids: set[str],
@@ -1231,8 +1537,9 @@ def _search_aic_oil_paintings(
     api_channels: Optional[Sequence[Dict[str, Any]]] = None,
     cache_dir: Optional[Path] = None,
     genre_hint: str = "landscape",
+    errors: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """从芝加哥艺术博物馆 (AIC) 检索公有领域油画并下载缓存。"""
+    """从芝加哥艺术博物馆 (AIC) 检索公有领域油画并下载缓存（图床 403 时自动走 Wikimedia 兜底）。"""
     if cache_dir is None:
         return []
     found: List[Dict[str, Any]] = []
@@ -1250,6 +1557,8 @@ def _search_aic_oil_paintings(
             timeout=12.0,
         )
         if resp.status_code != 200:
+            if errors is not None:
+                errors.append(f"AIC 搜索 HTTP {resp.status_code}")
             return []
         for row in (resp.json().get("data") or []):
             if len(found) >= limit:
@@ -1286,6 +1595,7 @@ def _search_aic_oil_paintings(
                 "source": "aic",
                 "source_id": int(aid),
                 "image_id": img_id,
+                "fallback_query": f"{artist_en} {title_en}".strip(),
                 "title_en": title_en[:80],
                 "artist_en": artist_en[:50],
                 "title_zh": title_zh,
@@ -1296,14 +1606,17 @@ def _search_aic_oil_paintings(
                 "preferred_orientation": "landscape",
                 "description_zh": desc_zh,
             }
-            p, _ = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+            p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
             if p is not None:
                 new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
                 new_entry["is_cached"] = True
                 existing_ids.add(pid)
                 found.append(new_entry)
-    except Exception:
-        pass
+            elif errors is not None and dl_err:
+                errors.append(f"AIC {pid}: {dl_err}")
+    except Exception as exc:
+        if errors is not None:
+            errors.append(f"AIC 检索异常：{exc}")
     return found
 
 
@@ -1312,39 +1625,73 @@ def _search_met_oil_paintings(
     existing_ids: set[str],
     disliked_ids: set[str],
     limit: int = 3,
+    offset: int = 0,
     api_channels: Optional[Sequence[Dict[str, Any]]] = None,
     cache_dir: Optional[Path] = None,
     genre_hint: str = "classical_modern",
+    errors: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """从纽约大都会博物馆 (Met Museum) 检索公有领域油画并下载缓存。"""
+    """
+    从纽约大都会博物馆 (Met Museum) 检索公有领域油画并下载缓存：
+    - 使用 2026 年新版分页检索接口 /public/collection/v1.1/search（旧版 /v1/search 已下线返回 410）；
+    - 对象详情请求做温和节流（防触发 Imperva 403 限流）。
+    """
     if cache_dir is None:
         return []
     found: List[Dict[str, Any]] = []
     try:
         resp = requests.get(
-            "https://collectionapi.metmuseum.org/public/collection/v1/search",
-            params={"hasImages": "true", "medium": "Paintings", "q": query_en},
+            "https://collectionapi.metmuseum.org/public/collection/v1.1/search",
+            params={
+                "hasImages": "true",
+                "medium": "Paintings",
+                "q": query_en,
+                "limit": 40,
+                "offset": max(0, int(offset)),
+            },
             headers=MUSEUM_HEADERS,
-            timeout=12.0,
+            timeout=14.0,
         )
+        # 兼容部分旧环境/代理：仅在 404 时尝试一次 v1 路径
+        if resp.status_code == 404:
+            resp = requests.get(
+                "https://collectionapi.metmuseum.org/public/collection/v1/search",
+                params={"hasImages": "true", "medium": "Paintings", "q": query_en},
+                headers=MUSEUM_HEADERS,
+                timeout=14.0,
+            )
         if resp.status_code != 200:
+            if errors is not None:
+                errors.append(f"Met 搜索 HTTP {resp.status_code}")
             return []
         obj_ids = resp.json().get("objectIDs") or []
-        # 最多检查前 15 个对象，控制单次搜索延迟
-        for oid in obj_ids[:15]:
+        consecutive_403 = 0
+        # 最多检查 16 个对象，控制单次搜索延迟与限流安全
+        for idx, oid in enumerate(obj_ids[:16]):
             if len(found) >= limit:
                 break
             pid = f"met_{oid}"
             if pid in existing_ids or pid in disliked_ids:
                 continue
+            if idx > 0:
+                time.sleep(0.35)
             try:
                 r_obj = requests.get(
                     f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{oid}",
                     headers=MUSEUM_HEADERS,
-                    timeout=8.0,
+                    timeout=10.0,
                 )
+                if r_obj.status_code in (403, 429):
+                    consecutive_403 += 1
+                    if consecutive_403 >= 2:
+                        if errors is not None:
+                            errors.append(f"Met 对象接口限流 HTTP {r_obj.status_code}")
+                        break
+                    time.sleep(1.0)
+                    continue
                 if r_obj.status_code != 200:
                     continue
+                consecutive_403 = 0
                 obj = r_obj.json()
                 if not obj.get("isPublicDomain"):
                     continue
@@ -1372,6 +1719,7 @@ def _search_met_oil_paintings(
                     "source": "met",
                     "source_id": int(oid),
                     "image_url": img_url,
+                    "fallback_query": f"{artist_en} {title_en}".strip(),
                     "title_en": title_en[:80],
                     "artist_en": artist_en[:50],
                     "title_zh": title_zh,
@@ -1382,16 +1730,144 @@ def _search_met_oil_paintings(
                     "preferred_orientation": "landscape",
                     "description_zh": desc_zh,
                 }
-                p, _ = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+                p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
                 if p is not None:
                     new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
                     new_entry["is_cached"] = True
                     existing_ids.add(pid)
                     found.append(new_entry)
+                elif errors is not None and dl_err:
+                    errors.append(f"Met {pid}: {dl_err}")
             except Exception:
                 continue
-    except Exception:
-        pass
+    except Exception as exc:
+        if errors is not None:
+            errors.append(f"Met 检索异常：{exc}")
+    return found
+
+
+def _search_wikimedia_oil_paintings(
+    query_en: str,
+    existing_ids: set[str],
+    disliked_ids: set[str],
+    limit: int = 3,
+    offset: int = 0,
+    api_channels: Optional[Sequence[Dict[str, Any]]] = None,
+    cache_dir: Optional[Path] = None,
+    genre_hint: str = "classical_modern",
+    errors: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    从维基共享资源 (Wikimedia Commons) 检索公有领域世界油画（覆盖卢浮宫、奥赛、MoMA、国家美术馆、芝加哥等馆藏）。
+    """
+    if cache_dir is None:
+        return []
+    found: List[Dict[str, Any]] = []
+    try:
+        search_term = query_en if ("painting" in query_en.lower() or "oil" in query_en.lower()) else f"{query_en} painting"
+        resp = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrnamespace": "6",
+                "gsrsearch": f"{search_term} filetype:bitmap",
+                "gsrlimit": str(min(20, max(10, limit * 5))),
+                "gsroffset": str(max(0, int(offset))),
+                "prop": "imageinfo",
+                "iiprop": "url|size|mime|extmetadata",
+                "iiurlwidth": "1280",
+            },
+            headers=MUSEUM_HEADERS,
+            timeout=14.0,
+        )
+        if resp.status_code != 200:
+            if errors is not None:
+                errors.append(f"Wikimedia 搜索 HTTP {resp.status_code}")
+            return []
+        pages = list(((resp.json().get("query") or {}).get("pages") or {}).values())
+        pages.sort(key=lambda p: int(p.get("index", 999)))
+        for page in pages:
+            if len(found) >= limit:
+                break
+            page_id = page.get("pageid")
+            if not page_id:
+                continue
+            pid = f"wm_{page_id}"
+            if pid in existing_ids or pid in disliked_ids:
+                continue
+            raw_title = str(page.get("title") or "")
+            low_title = raw_title.lower()
+            if any(bad in low_title for bad in _WIKIMEDIA_SKIP_WORDS):
+                continue
+            infos = page.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            mime = str(info.get("mime") or "").lower()
+            if mime not in ("image/jpeg", "image/png"):
+                continue
+            w = int(info.get("width") or 0)
+            h = int(info.get("height") or 0)
+            if w < 450 or h < 350:
+                continue
+
+            ext = info.get("extmetadata") or {}
+            lic_short = _strip_html_tags((ext.get("LicenseShortName") or {}).get("value") or "").lower()
+            # 过滤明确非公有领域/非开放许可的版权图片
+            if lic_short and not any(k in lic_short for k in ("public domain", "pd", "cc0", "cc by", "cc-by")):
+                continue
+
+            img_url = str(info.get("thumburl") or info.get("url") or "").strip()
+            if not img_url.startswith("http"):
+                continue
+
+            obj_name = _strip_html_tags((ext.get("ObjectName") or {}).get("value") or "")
+            if not obj_name:
+                # 从 File:xxx.jpg 提取可读画名
+                obj_name = re.sub(r"^File:", "", raw_title, flags=re.IGNORECASE)
+                obj_name = re.sub(r"\.[a-zA-Z0-9]{2,5}$", "", obj_name).replace("_", " ").strip()
+            artist_en = _strip_html_tags((ext.get("Artist") or {}).get("value") or "") or "世界名家"
+            artist_en = re.sub(r"\s*\([^)]*\)\s*", " ", artist_en).strip()[:50] or "世界名家"
+            year_raw = _strip_html_tags((ext.get("DateTimeOriginal") or {}).get("value") or "")
+            m_year = re.search(r"\b(1[4-9]\d{2}|20[0-2]\d)\b", year_raw)
+            year_str = m_year.group(1) if m_year else year_raw[:12]
+
+            tr = _translate_painting_meta_with_gemini(obj_name[:80], artist_en, year_str, api_channels or ())
+            if tr:
+                title_zh, artist_zh, desc_zh = tr
+            else:
+                title_zh = f"《{obj_name[:24]}》"
+                artist_zh = artist_en[:20]
+                desc_zh = f"{artist_zh}创作于 {year_str or '经典年代'} 的世界公有领域油画佳作。"
+
+            new_entry: Dict[str, Any] = {
+                "id": pid,
+                "source": "wikimedia",
+                "source_id": int(page_id),
+                "image_url": img_url,
+                "title_en": obj_name[:80],
+                "artist_en": artist_en[:50],
+                "title_zh": title_zh,
+                "artist_zh": artist_zh,
+                "year": year_str,
+                "museum_zh": "维基共享馆藏",
+                "genre": genre_hint,
+                "preferred_orientation": "landscape" if w >= h else "portrait",
+                "description_zh": desc_zh,
+            }
+            p, dl_err = ensure_painting_downloaded(new_entry, cache_dir=cache_dir)
+            if p is not None:
+                new_entry["preferred_orientation"] = new_entry.get("orientation", "landscape")
+                new_entry["is_cached"] = True
+                existing_ids.add(pid)
+                found.append(new_entry)
+            elif errors is not None and dl_err:
+                errors.append(f"Wikimedia {pid}: {dl_err}")
+    except Exception as exc:
+        if errors is not None:
+            errors.append(f"Wikimedia 检索异常：{exc}")
     return found
 
 
@@ -1404,7 +1880,7 @@ def search_and_fetch_paintings(
     """
     按用户输入的油画名称或画家名（支持中文/英文）搜索并拉取公有领域油画到本地缓存：
     1. 自动匹配已有馆藏（若未下载则立即补下）；
-    2. 自动翻译中文关键词并检索芝加哥艺术博物馆 (AIC) + 纽约大都会博物馆 (Met)；
+    2. 自动翻译中文关键词并按稳定性依次检索：克利夫兰艺术博物馆 (CMA) -> 大都会博物馆 (Met v1.1) -> 维基共享资源 (Wikimedia Commons)；
     3. 自动跳过用户已 dislike 删除的黑名单作品。
     """
     raw_q = str(query or "").strip()
@@ -1422,46 +1898,67 @@ def search_and_fetch_paintings(
     en_tokens = [tok.lower() for tok in re.split(r"[\s·,，、]+", query_en) if tok.strip()]
 
     matched_local: List[Dict[str, Any]] = []
+    source_errors: List[str] = []
     catalog_dirty = False
     for entry in catalog:
         hay = " ".join(
             str(entry.get(k) or "")
-            for k in ("title_zh", "artist_zh", "title_en", "artist_en", "description_zh", "museum_zh")
+            for k in ("title_zh", "artist_zh", "title_en", "artist_en", "description_zh", "museum_zh", "fallback_query")
         ).lower()
         if any(t in hay for t in q_tokens) or (en_tokens and all(t in hay for t in en_tokens[:2])):
             if not entry.get("is_cached"):
-                p, _ = ensure_painting_downloaded(entry, cache_dir=cache_dir)
+                p, err = ensure_painting_downloaded(entry, cache_dir=cache_dir)
                 if p is not None:
                     entry["is_cached"] = True
                     catalog_dirty = True
+                elif err:
+                    source_errors.append(f"{entry.get('title_zh') or entry['id']}: {err}")
             if entry.get("is_cached"):
                 matched_local.append(entry)
 
     fetched: List[Dict[str, Any]] = []
-    # 先搜 AIC（高清 IIIF 稳定且快）
-    aic_hits = _search_aic_oil_paintings(
+
+    # 1) 优先搜索克利夫兰艺术博物馆 (CMA, CC0 一步出图、无 Cloudflare 盾)
+    cma_hits = _search_cma_oil_paintings(
         query_en=query_en,
         existing_ids=existing_ids,
         disliked_ids=disliked_ids,
         limit=budget,
-        page=1,
+        skip=0,
         strict_oil=False,
         api_channels=api_channels,
         cache_dir=cache_dir,
+        errors=source_errors,
     )
-    fetched.extend(aic_hits)
+    fetched.extend(cma_hits)
 
-    # 若 AIC 数量不足，再补搜 Met Museum
+    # 2) 若数量不足，补搜纽约大都会博物馆 (Met v1.1)
     if len(fetched) < budget:
         met_hits = _search_met_oil_paintings(
             query_en=query_en,
             existing_ids=existing_ids,
             disliked_ids=disliked_ids,
             limit=budget - len(fetched),
+            offset=0,
             api_channels=api_channels,
             cache_dir=cache_dir,
+            errors=source_errors,
         )
         fetched.extend(met_hits)
+
+    # 3) 若仍不足（如搜《星月夜》《戴珍珠耳环的少女》《蒙娜丽莎》等跨馆名作），补搜 Wikimedia Commons
+    if len(fetched) < budget:
+        wm_hits = _search_wikimedia_oil_paintings(
+            query_en=query_en,
+            existing_ids=existing_ids,
+            disliked_ids=disliked_ids,
+            limit=budget - len(fetched),
+            offset=0,
+            api_channels=api_channels,
+            cache_dir=cache_dir,
+            errors=source_errors,
+        )
+        fetched.extend(wm_hits)
 
     if fetched:
         catalog.extend(fetched)
@@ -1493,6 +1990,7 @@ def search_and_fetch_paintings(
         "fetched": [_brief(e) for e in fetched],
         "matched_local": [_brief(e) for e in matched_local[:5]],
         "items": all_hits[:10],
+        "errors": source_errors[:5],
         "cached_total": cached_count,
         "catalog_total": len(catalog),
     }
@@ -1508,9 +2006,9 @@ def sync_paintings_cache(
 ) -> Dict[str, Any]:
     """
     批量拉取并缓存世界油画到本地 /data/paintings_cache/。
-    - 默认补齐内置精选油画中尚未缓存的作品；
+    - 默认补齐内置精选油画中尚未缓存的作品（若个别失败会自动顺延下一幅，直到拉满本次配额）；
     - 当 force_discover=True（如点击「发现更多馆藏油画」或 NAS 每日定时拉新）时，
-      直接向芝加哥/大都会博物馆开放 API 拉取全新 CC0 油画并自动生成中文导览；
+      依次向克利夫兰艺术博物馆 (CMA) -> 纽约大都会博物馆 (Met v1.1) -> 维基共享资源 (Wikimedia Commons) 拉取全新 CC0 油画并自动生成中文导览；
     - 全程自动跳过用户已 dislike 删除的黑名单作品。
     """
     prefs = load_painting_preferences(cache_dir)
@@ -1520,6 +2018,7 @@ def sync_paintings_cache(
 
     downloaded: List[str] = []
     failed: List[Dict[str, str]] = []
+    source_errors: List[str] = []
     budget = max(1, min(25, int(limit or 8)))
 
     if not force_discover:
@@ -1527,7 +2026,10 @@ def sync_paintings_cache(
             e for e in catalog
             if not e.get("is_cached") and (genre_clean == "all" or e.get("genre") == genre_clean)
         ]
-        for entry in targets[:budget]:
+        # 遍历所有未缓存作品直到拉满 budget（不再只截断前 budget 条导致前几条失败时卡死）
+        for entry in targets:
+            if len(downloaded) >= budget:
+                break
             path, err = ensure_painting_downloaded(entry, cache_dir=cache_dir)
             if path is not None:
                 entry["is_cached"] = True
@@ -1539,38 +2041,77 @@ def sync_paintings_cache(
     if (discover_new or force_discover) and len(downloaded) < budget:
         remain = budget - len(downloaded)
         existing_ids = {str(e["id"]) for e in catalog}
-        theme_q, theme_genre = random.choice(_DISCOVERY_THEMES)
+        # 若指定流派则优先抽该流派主题
+        theme_pool = [t for t in _DISCOVERY_THEMES if genre_clean == "all" or t[1] == genre_clean] or list(_DISCOVERY_THEMES)
+        theme_q, theme_genre = random.choice(theme_pool)
         if genre_clean != "all":
             theme_genre = genre_clean
-        page = random.randint(1, 20)
-        new_aic = _search_aic_oil_paintings(
+
+        # 1) 优先从克利夫兰艺术博物馆 (CMA) 拉取（一步出图、最稳最快）
+        skip_offset = random.choice([0, 5, 10, 15, 25])
+        new_cma = _search_cma_oil_paintings(
             query_en=theme_q,
             existing_ids=existing_ids,
             disliked_ids=disliked_ids,
             limit=remain,
-            page=page,
+            skip=skip_offset,
             strict_oil=True,
             api_channels=api_channels,
             cache_dir=cache_dir,
             genre_hint=theme_genre,
+            errors=source_errors,
         )
-        for item in new_aic:
+        # 若随机偏移超出该主题结果数，自动回退 skip=0 再试一次
+        if not new_cma and skip_offset > 0:
+            new_cma = _search_cma_oil_paintings(
+                query_en=theme_q,
+                existing_ids=existing_ids,
+                disliked_ids=disliked_ids,
+                limit=remain,
+                skip=0,
+                strict_oil=True,
+                api_channels=api_channels,
+                cache_dir=cache_dir,
+                genre_hint=theme_genre,
+                errors=source_errors,
+            )
+        for item in new_cma:
             catalog.append(item)
             downloaded.append(item["id"])
             discovered += 1
 
-        # 若 AIC 当前页命中不足，补搜 Met Museum
+        # 2) 若 CMA 数量不足，补搜纽约大都会博物馆 (Met v1.1)
         if discovered < remain:
             new_met = _search_met_oil_paintings(
-                query_en=theme_q.replace("oil on canvas ", ""),
+                query_en=theme_q,
                 existing_ids=existing_ids,
                 disliked_ids=disliked_ids,
                 limit=remain - discovered,
+                offset=random.choice([0, 10, 20]),
                 api_channels=api_channels,
                 cache_dir=cache_dir,
                 genre_hint=theme_genre,
+                errors=source_errors,
             )
             for item in new_met:
+                catalog.append(item)
+                downloaded.append(item["id"])
+                discovered += 1
+
+        # 3) 若仍不足，补搜维基共享资源 (Wikimedia Commons) 保证每次发现都有新画入库
+        if discovered < remain:
+            new_wm = _search_wikimedia_oil_paintings(
+                query_en=f"{theme_q} oil on canvas",
+                existing_ids=existing_ids,
+                disliked_ids=disliked_ids,
+                limit=remain - discovered,
+                offset=random.choice([0, 5, 10]),
+                api_channels=api_channels,
+                cache_dir=cache_dir,
+                genre_hint=theme_genre,
+                errors=source_errors,
+            )
+            for item in new_wm:
                 catalog.append(item)
                 downloaded.append(item["id"])
                 discovered += 1
@@ -1587,6 +2128,7 @@ def sync_paintings_cache(
         "discovered": discovered,
         "failed_count": len(failed),
         "failed": failed[:5],
+        "errors": source_errors[:5],
         "cached_total": cached_count,
         "catalog_total": len(catalog),
         "liked_total": len(prefs["liked_ids"]),

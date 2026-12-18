@@ -1681,7 +1681,7 @@ PANEL_HTML = """<!DOCTYPE html>
       if (!q) { showToast('请输入油画名称或画家名', 2600); inp.focus(); return; }
       const btn = document.getElementById('btnOilSearch');
       btn.disabled = true;
-      showToast('正在芝加哥与大都会博物馆检索「' + q + '」并拉取高清油画...', 40000);
+      showToast('正在克利夫兰 / 大都会 / 维基共享馆藏检索「' + q + '」...', 40000);
       try {
         const res = await fetch('/api/paintings/search', {
           method: 'POST',
@@ -1698,7 +1698,8 @@ PANEL_HTML = """<!DOCTYPE html>
         } else if (localN > 0) {
           showToast('本地已有 ' + localN + ' 幅相关油画，已在下方画廊展示', 4000);
         } else {
-          showToast('未在公有领域油画馆藏中检索到「' + q + '」（已检索：' + (d.search_query_en || q) + '）', 5000);
+          const errHint = (d.errors && d.errors.length) ? ('；原因：' + d.errors[0]) : '';
+          showToast('未检索到新画作「' + q + '」（关键词：' + (d.search_query_en || q) + errHint + '）', 6000);
         }
         await loadOilGallery('all');
         if (d.fetched && d.fetched[0]) {
@@ -1715,7 +1716,7 @@ PANEL_HTML = """<!DOCTYPE html>
     async function syncPaintings(limit=8, discoverNew=false) {
       const btns = document.querySelectorAll('#btnOilSyncQuick,#btnSyncCurated,#btnDiscoverPaintings,#btnOilDiscoverInline');
       btns.forEach(b => b.disabled = true);
-      showToast(discoverNew ? '正在从芝加哥与大都会博物馆发现并拉取全新油画...' : '正在批量拉取高清世界油画到本地缓存（约 10~30 秒）...', 35000);
+      showToast(discoverNew ? '正在从克利夫兰 / 大都会 / 维基共享发现并拉取全新油画...' : '正在批量拉取高清世界油画到本地缓存（约 10~30 秒）...', 35000);
       try {
         const genre = (document.getElementById('creativePaintingGenre') || {}).value || 'all';
         const res = await fetch('/api/paintings/sync', {
@@ -1725,7 +1726,13 @@ PANEL_HTML = """<!DOCTYPE html>
         });
         const d = await res.json();
         if (!res.ok || !d.ok) throw new Error(d.error || ('HTTP ' + res.status));
-        showToast('同步完成：新缓存 ' + (d.downloaded || 0) + ' 幅，本地共 ' + (d.cached_total || 0) + ' 幅可用', 4500);
+        const dlN = Number(d.downloaded || 0);
+        let msg = '同步完成：新缓存 ' + dlN + ' 幅，本地共 ' + (d.cached_total || 0) + ' 幅可用';
+        if (dlN === 0) {
+          const firstErr = (d.errors && d.errors[0]) || (d.failed && d.failed[0] && d.failed[0].error) || '';
+          if (firstErr) msg += '（原因：' + firstErr + '）';
+        }
+        showToast(msg, dlN === 0 ? 6500 : 4500);
         await loadPaintingsStatus();
         await loadOilGallery();
         updateOilPreview();
