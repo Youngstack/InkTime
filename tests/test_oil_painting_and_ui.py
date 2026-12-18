@@ -426,8 +426,8 @@ class TestOilPaintingCurationAndSearch(unittest.TestCase):
             cache_dir = Path(td) / "paintings_cache"
             fake_jpg = _jpeg_bytes((960, 640))
 
-            # 先拉黑 aic_99901，确认检索与每日发现都会永久跳过它
-            opg.dislike_and_delete_painting(cache_dir, "aic_99901")
+            # 先拉黑 cma_99901，确认检索与每日发现都会永久跳过它
+            opg.dislike_and_delete_painting(cache_dir, "cma_99901")
 
             # 验证中文词典翻译
             self.assertEqual(opg._translate_query_to_english("星月夜"), "Starry Night Van Gogh")
@@ -438,12 +438,13 @@ class TestOilPaintingCurationAndSearch(unittest.TestCase):
                     self.status_code = status_code
                     self.content = content
                     self._json = json_data or {}
+                    self.headers = {"Content-Type": "image/jpeg" if content else "application/json"}
 
                 def json(self):
                     return self._json
 
             def _fake_get(url, *args, **kwargs):
-                if "api.artic.edu/api/v1/artworks/search" in url:
+                if "openaccess-api.clevelandart.org/api/artworks/" in url:
                     return _Resp(
                         200,
                         json_data={
@@ -451,25 +452,27 @@ class TestOilPaintingCurationAndSearch(unittest.TestCase):
                                 {
                                     "id": 99901,
                                     "title": "Blocked Painting",
-                                    "artist_title": "Test",
-                                    "date_display": "1889",
-                                    "image_id": "img-blocked",
-                                    "medium_display": "Oil on canvas",
-                                    "artwork_type_title": "Painting",
+                                    "creators": [{"description": "Test Artist (French, 1850-1900)"}],
+                                    "creation_date": "1889",
+                                    "technique": "oil on canvas",
+                                    "type": "Painting",
+                                    "share_license_status": "CC0",
+                                    "images": {"web": {"url": "https://openaccess-cdn.clevelandart.org/99901_web.jpg"}},
                                 },
                                 {
                                     "id": 99902,
                                     "title": "Starry Night Over the Rhone",
-                                    "artist_title": "Vincent van Gogh",
-                                    "date_display": "1888",
-                                    "image_id": "img-starry",
-                                    "medium_display": "Oil on canvas",
-                                    "artwork_type_title": "Painting",
+                                    "creators": [{"description": "Vincent van Gogh (Dutch, 1853-1890)"}],
+                                    "creation_date": "1888",
+                                    "technique": "oil on canvas",
+                                    "type": "Painting",
+                                    "share_license_status": "CC0",
+                                    "images": {"web": {"url": "https://openaccess-cdn.clevelandart.org/99902_web.jpg"}},
                                 },
                             ]
                         },
                     )
-                if "collectionapi.metmuseum.org/public/collection/v1/search" in url:
+                if "collectionapi.metmuseum.org/public/collection/v1.1/search" in url:
                     return _Resp(200, json_data={"objectIDs": [88801]})
                 if "collectionapi.metmuseum.org/public/collection/v1/objects/88801" in url:
                     return _Resp(
@@ -484,23 +487,121 @@ class TestOilPaintingCurationAndSearch(unittest.TestCase):
                             "objectDate": "1887",
                         },
                     )
+                if "commons.wikimedia.org/w/api.php" in url:
+                    return _Resp(
+                        200,
+                        json_data={
+                            "query": {
+                                "pages": {
+                                    "77701": {
+                                        "pageid": 77701,
+                                        "index": 1,
+                                        "title": "File:Van Gogh - Starry Night.jpg",
+                                        "imageinfo": [
+                                            {
+                                                "mime": "image/jpeg",
+                                                "width": 1200,
+                                                "height": 950,
+                                                "thumburl": "https://upload.wikimedia.org/starry_1280.jpg",
+                                                "extmetadata": {
+                                                    "LicenseShortName": {"value": "Public domain"},
+                                                    "ObjectName": {"value": "The Starry Night"},
+                                                    "Artist": {"value": "Vincent van Gogh"},
+                                                    "DateTimeOriginal": {"value": "1889"},
+                                                },
+                                            }
+                                        ],
+                                    }
+                                }
+                            }
+                        },
+                    )
                 return _Resp(200, content=fake_jpg)
 
-            with mock.patch("oil_painting_gallery.requests.get", side_effect=_fake_get):
-                # 1) 中文按名搜索：应跳过被拉黑的 aic_99901，成功拉回 AIC 99902 与 Met 88801
-                sres = opg.search_and_fetch_paintings(cache_dir, query="星月夜", limit=2)
+            with mock.patch("oil_painting_gallery.requests.get", side_effect=_fake_get), \
+                 mock.patch("oil_painting_gallery.time.sleep", return_value=None):
+                # 1) 中文按名搜索：应跳过被拉黑的 cma_99901，依次拉回 CMA 99902、Met v1.1 88801 与 Wikimedia 77701
+                sres = opg.search_and_fetch_paintings(cache_dir, query="星月夜", limit=3)
                 self.assertTrue(sres["ok"])
                 self.assertEqual(sres["search_query_en"], "Starry Night Van Gogh")
                 fetched_ids = [x["id"] for x in sres["fetched"]]
-                self.assertNotIn("aic_99901", fetched_ids)
-                self.assertIn("aic_99902", fetched_ids)
+                self.assertNotIn("cma_99901", fetched_ids)
+                self.assertIn("cma_99902", fetched_ids)
                 self.assertIn("met_88801", fetched_ids)
-                self.assertTrue((cache_dir / "aic_99902.jpg").is_file())
+                self.assertIn("wm_77701", fetched_ids)
+                self.assertTrue((cache_dir / "cma_99902.jpg").is_file())
                 self.assertTrue((cache_dir / "met_88801.jpg").is_file())
+                self.assertTrue((cache_dir / "wm_77701.jpg").is_file())
 
                 # 2) force_discover=True：即使内置 21 幅未拉完，也直接尝试发现新画
                 dres = opg.sync_paintings_cache(cache_dir, limit=2, discover_new=True, force_discover=True)
                 self.assertTrue(dres["ok"])
+
+    def test_aic_cloudflare_403_falls_back_to_wikimedia_and_sync_skips_failures(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache_dir = Path(td) / "paintings_cache"
+            fake_jpg = _jpeg_bytes((1000, 750))
+            opg._AIC_IIIF_BLOCKED_UNTIL = 0.0
+
+            class _Resp:
+                def __init__(self, status_code=200, content=b"", json_data=None, ctype="image/jpeg"):
+                    self.status_code = status_code
+                    self.content = content
+                    self._json = json_data or {}
+                    self.headers = {"Content-Type": ctype}
+
+                def json(self):
+                    return self._json
+
+            def _fake_get(url, *args, **kwargs):
+                # 模拟 AIC IIIF 全站触发 Cloudflare 403
+                if "www.artic.edu/iiif/" in url:
+                    return _Resp(403, content=b"<!DOCTYPE html>Cloudflare", ctype="text/html")
+                if "commons.wikimedia.org/w/api.php" in url:
+                    return _Resp(
+                        200,
+                        json_data={
+                            "query": {
+                                "pages": {
+                                    "101": {
+                                        "pageid": 101,
+                                        "index": 1,
+                                        "title": "File:Seurat_Grande_Jatte.jpg",
+                                        "imageinfo": [
+                                            {
+                                                "mime": "image/jpeg",
+                                                "width": 1280,
+                                                "height": 850,
+                                                "thumburl": "https://upload.wikimedia.org/seurat.jpg",
+                                            }
+                                        ],
+                                    }
+                                }
+                            }
+                        },
+                        ctype="application/json",
+                    )
+                if "upload.wikimedia.org" in url:
+                    return _Resp(200, content=fake_jpg)
+                # Met 前 3 个对象模拟 403，之后恢复正常，验证 sync 会继续顺延不卡死
+                if "collectionapi.metmuseum.org/public/collection/v1/objects/" in url:
+                    return _Resp(403, content=b"blocked", ctype="text/html")
+                return _Resp(200, content=fake_jpg)
+
+            with mock.patch("oil_painting_gallery.requests.get", side_effect=_fake_get), \
+                 mock.patch("oil_painting_gallery.time.sleep", return_value=None):
+                # 1) 单幅 AIC 遭遇 Cloudflare 403 自动通过 Wikimedia Commons 兜底下载成功
+                aic_entry = dict(next(e for e in opg.CURATED_OIL_PAINTINGS if e["id"] == "aic_27992"))
+                p, err = opg.ensure_painting_downloaded(aic_entry, cache_dir=cache_dir)
+                self.assertIsNotNone(p, msg=f"AIC 403 兜底失败: {err}")
+                self.assertEqual(aic_entry.get("image_url"), "https://upload.wikimedia.org/seurat.jpg")
+
+                # 2) sync_paintings_cache 在 Met 403 + AIC 403 下全部靠 Wikimedia 兜底补齐 3 幅
+                res = opg.sync_paintings_cache(cache_dir, limit=3, discover_new=False)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["downloaded"], 3)
+                self.assertGreaterEqual(res["cached_total"], 4)
+            opg._AIC_IIIF_BLOCKED_UNTIL = 0.0
 
 
 class _PaintingMockHandler(http.server.SimpleHTTPRequestHandler):
