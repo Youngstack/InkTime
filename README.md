@@ -4,7 +4,7 @@
 ![Display](https://img.shields.io/badge/Display-7.3%22%20E%20Ink%20Spectra%206%20(6--Color)-2f855a)
 ![Server](https://img.shields.io/badge/Server-Unraid%20NAS%20Docker-c05621)
 ![AI](https://img.shields.io/badge/VLM-Gemini%203.5%20Flash%20Lite-6b46c1)
-![Tests](https://img.shields.io/badge/Tests-56%2F56%20Passing-38a169)
+![Tests](https://img.shields.io/badge/Tests-58%2F58%20Passing-38a169)
 
 本项目基于开源项目 [dai-hongtao/InkTime](https://github.com/dai-hongtao/InkTime) 深度重构与全栈移植，将其从原版 **ESP32-S3 + 4 色墨水屏** 全面升级为 **Waveshare RPi Zero PhotoPainter（Raspberry Pi Zero 2 W + 7.3 寸 E Ink Spectra 6 六色墨水屏 + 板载 INA219 UPS + 板载 DS3231 RTC）**，并搭配 **Unraid NAS Docker 服务端 + Gemini 视觉大模型** 实现全自动每日 AI 选片、写诗、6 色渲染、**世界油画展（自动拉取馆藏名画 + 美术馆智能装裱防硬切 + 底部中文导览）**、**中文字体渲染优化 V2**、**Spectra 6 艺术风格重绘 & 懂天气选片**、**现代化 4 分区 Web 控制台**、手机一键切横竖屏、全库随机抽片、Web 端实时分析入库与远程运行日志诊断中心。
 
@@ -140,7 +140,7 @@ chmod +x rpi_photopainter/deploy/install_rpi.sh
 
 ---
 
-## 六、开发里程碑与 PR 变更记录（#1 ~ #15）
+## 六、开发里程碑与 PR 变更记录（#1 ~ #16）
 
 > 下表完整记录本仓库自 Fork 移植以来的每一个 PR，重点标明 **新增了什么功能** 以及 **解决了什么实际问题**。
 
@@ -160,7 +160,8 @@ chmod +x rpi_photopainter/deploy/install_rpi.sh
 | **[#12](https://github.com/Youngstack/InkTime/pull/12)** | Spectra 6 E6 中文字体渲染优化 V2（5 渲染引擎 / Typography System / Benchmark） | **新增**：`text_renderer.py` 独立 1-bit 文字图层合成管线（`legacy / pillow_mono / freetype_mono / supersample / bitmap` 5 种模式，支持 `FT_LOAD_TARGET_MONO` Hinting、逐字回退与点阵整数倍约束）、可配置 Typography System 及 `scripts/font_benchmark.py` 自动化评测工具。<br/>**解决**：128 PPI 无原生灰阶 E6 墨水屏下中文笔画锯齿明显、笔画粗细不均与断笔发虚的问题，同时完整保留 `legacy` 基线支持回退。 | 已合入 |
 | **[#13](https://github.com/Youngstack/InkTime/pull/13)** | 产品化字体与文字样式配置页面（实时 E6 像素预览 + 一键保存刷屏） | **新增**：将字体引擎参数产品化为「经典默认 / 锐利清晰 / 高精均衡 / 极简纤细 / 复古像素点阵」等浅显中文选项，支持 1×/2× 实时 E6 像素预览、笔画深浅/字号/日期颜色/字体自由组合与「保存并刷上相框」，配置持久化至 `/data/typography_settings.json` 免重启生效。<br/>**解决**：手动改 `config.py` 参数过于工程化、调一次字体效果要反复改配置重启容器的门槛问题。 | 已合入 |
 | **[#14](https://github.com/Youngstack/InkTime/pull/14)** | Spectra 6 艺术风格重绘（孔版画 / 浮世绘 / AI）与懂天气选片 | **新增**：`art_stylizer.py`（纯 Pillow 零依赖免费本地 **孔版印刷 Risograph / 浮世绘版画 + 朱红方印 / 复古波普漫画** + 可选 Gemini 图生图永久缓存与限额降级）、`weather_curator.py`（Open-Meteo 免 Key 实时天气 + 画面语义打分 + 可选 Gemini 免费 AI 策展 + 可选底部天气标签），并在 Web 控制台新增所见即所得实时预览与「测天气」卡片。<br/>**解决**：传统照片在 6 色屏上易显抖动颗粒、未充分利用 `photos.db` 中已存的详细画面描述与季节语义，以及缺乏与当日窗外天气呼应感的问题。 | 已合入 |
-| **[#15](https://github.com/Youngstack/InkTime/pull/15)** | 世界油画展、智能柔和构图装裱与 4 分区 Web 控制台全面重构 | **新增**：`oil_painting_gallery.py`（内置 21 幅芝加哥艺术博物馆 AIC + 大都会博物馆 Met CC0 精选世界油画、永久本地缓存与动态馆藏发现、E6 油画暗部提亮与笔触显色优化、底部中文展签导览）；独创 **智能柔和构图装裱引擎**（`smart_mat` 智能切换焦点铺满/美术馆双线卡纸画框、`museum_mat`、`smart_cover`）；新增 `photos / paintings / mixed` 内容源切换与 `/paintings/*` 全套 API；全面重构 `web_panel.py` 为 **4 分区现代化 Web App**（画面与遥控 / 画廊与视觉 4 子标签 / 相册与同步 / 设备与系统），并补齐自动化测试至 **56/56 全通过**。<br/>**解决**：竖图或异比例画面在横屏直接 `cover` 居中裁切生硬（尤其在浮世绘/波普/油画上易切掉主体），以及 Web 控制台 7 张卡片纵向堆叠过于杂乱的问题。 | 待合入 |
+| **[#15](https://github.com/Youngstack/InkTime/pull/15)** | 世界油画展、智能柔和构图装裱与 4 分区 Web 控制台全面重构 | **新增**：`oil_painting_gallery.py`（内置 21 幅芝加哥艺术博物馆 AIC + 大都会博物馆 Met CC0 精选世界油画、永久本地缓存与动态馆藏发现、E6 油画暗部提亮与笔触显色优化、底部中文展签导览）；独创 **智能柔和构图装裱引擎**（`smart_mat` 智能切换焦点铺满/美术馆双线卡纸画框、`museum_mat`、`smart_cover`）；新增 `photos / paintings / mixed` 内容源切换与 `/paintings/*` 全套 API；全面重构 `web_panel.py` 为 **4 分区现代化 Web App**（画面与遥控 / 画廊与视觉 4 子标签 / 相册与同步 / 设备与系统）。<br/>**解决**：竖图或异比例画面在横屏直接 `cover` 居中裁切生硬（尤其在浮世绘/波普/油画上易切掉主体），以及 Web 控制台 7 张卡片纵向堆叠过于杂乱的问题。 | 已合入 |
+| **[#16](https://github.com/Youngstack/InkTime/pull/16)** | 世界油画 NAS 每日自动淘新画、按画名搜索拉取与 Web 喜欢/删除策展 | **新增**：容器快捷命令 `inktime-paintings-sync`（适配 Unraid Cron 每日自动从 AIC/Met 10 大主题淘新油画）；支持中英文输入油画名/画家名（如 `星月夜` / `莫奈 睡莲` / `向日葵`）经内置名画词典 + 免费 Gemini 自动翻译并双博物馆检索拉取；Web 端新增 **「我的油画策展画廊」** 缩略图网格与首页快捷反馈栏，支持 **❤️ 喜欢（轮播加权优先展示）**、**🖼️ 单幅直接上屏** 与 **👎 不喜欢即物理删除并永久屏蔽**，测试增至 **58/58 全通过**。<br/>**解决**：仅靠内置 21 幅看久易腻、缺乏按个人喜好主动搜画与淘汰不合口味画作的策展闭环问题。 | 待合入 |
 
 ---
 

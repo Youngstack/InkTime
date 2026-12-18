@@ -922,6 +922,7 @@ class InkTimePhotoPainterClient:
                     "photo_id": photo_id,
                     "painting_id": painting_id,
                     "is_painting": True,
+                    "liked": bool(meta.get("liked")),
                     "title_zh": meta.get("title_zh", ""),
                     "artist_zh": meta.get("artist_zh", ""),
                     "year": meta.get("year", ""),
@@ -967,6 +968,86 @@ class InkTimePhotoPainterClient:
                 save_state(self.state_path, state)
                 raise
 
+    def display_specific_painting(
+        self,
+        painting_id: str,
+        framing_mode: Optional[str] = None,
+        painting_enhance: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """请求服务端按指定 painting_id 渲染横/竖双方向产物并立即刷上墨水屏。"""
+        with self._epd_lock():
+            self.reload_config()
+            state = load_state(self.state_path)
+            orientation = self.cfg["orientation"]
+            rotate_180 = bool(self.cfg["rotate_180"])
+            try:
+                url = f"{self._base_73e_url()}/paintings/display"
+                payload: Dict[str, Any] = {"painting_id": str(painting_id)}
+                if framing_mode:
+                    payload["framing_mode"] = str(framing_mode)
+                if painting_enhance:
+                    payload["painting_enhance"] = str(painting_enhance)
+
+                meta = self._http_post_json(url, payload)
+                photo_id = str(meta.get("photo_id") or "")
+                pid = str(meta.get("painting_id") or painting_id)
+
+                raw_bin, source = self._fetch_random_bin_and_preview(orientation)
+                eff_hash = self._effective_hash(raw_bin, rotate_180)
+                now_str = dt.datetime.now().isoformat(timespec="seconds")
+
+                with create_epd(simulate=self.simulate, mock_output_dir=self.cache_dir / "mock_epd") as epd:
+                    epd.display_4bpp(raw_bin, rotate_180=rotate_180)
+
+                photo_meta: Dict[str, Any] = {
+                    "photo_id": photo_id,
+                    "painting_id": pid,
+                    "is_painting": True,
+                    "liked": bool(meta.get("liked")),
+                    "title_zh": meta.get("title_zh", ""),
+                    "artist_zh": meta.get("artist_zh", ""),
+                    "year": meta.get("year", ""),
+                    "museum_zh": meta.get("museum_zh", ""),
+                    "genre": meta.get("genre", ""),
+                    "date": meta.get("date", ""),
+                    "city": meta.get("city", ""),
+                    "side": meta.get("side", ""),
+                    "art": meta.get("art") or {},
+                }
+                state.update(
+                    {
+                        "last_mode": "random",
+                        "last_photo_id": photo_id,
+                        "last_orientation": orientation,
+                        "last_rotate_180": rotate_180,
+                        "last_displayed_hash": eff_hash,
+                        "last_refresh_at": now_str,
+                        "last_checked_at": now_str,
+                        "last_source": source,
+                        "last_photo_meta": photo_meta,
+                        "last_preview_file": str(self._cache_random_png_path(orientation)),
+                        "last_error": "",
+                    }
+                )
+                save_state(self.state_path, state)
+                return {
+                    "refreshed": True,
+                    "skipped_unchanged": False,
+                    "mode": "painting",
+                    "orientation": orientation,
+                    "rotate_180": rotate_180,
+                    "photo_id": photo_id,
+                    "painting_id": pid,
+                    "source": source,
+                    "hash": eff_hash,
+                    "photo": photo_meta,
+                }
+            except Exception as exc:
+                state["last_error"] = str(exc)
+                state["last_checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                save_state(self.state_path, state)
+                raise
+
     def get_server_paintings_status(self) -> Dict[str, Any]:
         """读取服务端世界油画馆藏缓存状态。"""
         self.reload_config()
@@ -976,21 +1057,83 @@ class InkTimePhotoPainterClient:
         resp.raise_for_status()
         return resp.json()
 
+    def list_server_paintings(self, filter_mode: str = "all", cached_only: bool = True) -> Dict[str, Any]:
+        """读取服务端已缓存油画画廊列表（含喜欢状态与导览）。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/paintings/list"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 12.0)
+        resp = requests.get(
+            url,
+            params={"filter": str(filter_mode), "cached_only": "1" if cached_only else "0"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def fetch_server_painting_thumb(self, painting_id: str) -> bytes:
+        """代理获取单幅油画的轻量 JPEG 缩略图。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/paintings/thumb/{painting_id}.jpg"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 15.0)
+        resp = requests.get(url, timeout=timeout)
+        resp.raise_for_status()
+        return resp.content
+
+    def like_server_painting(self, painting_id: str, liked: bool = True) -> Dict[str, Any]:
+        """标记/取消喜欢某幅油画（同时同步更新本地 state 中的 liked 标记）。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/paintings/like"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 12.0)
+        resp = requests.post(url, json={"painting_id": str(painting_id), "liked": bool(liked)}, timeout=timeout)
+        resp.raise_for_status()
+        res = resp.json()
+        try:
+            state = load_state(self.state_path)
+            pm = state.get("last_photo_meta") or {}
+            if pm.get("painting_id") == res.get("painting_id"):
+                pm["liked"] = bool(res.get("liked"))
+                state["last_photo_meta"] = pm
+                save_state(self.state_path, state)
+        except Exception:
+            pass
+        return res
+
+    def dislike_server_painting(self, painting_id: str) -> Dict[str, Any]:
+        """不喜欢某幅油画：请求服务端物理删除该画并永久屏蔽。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/paintings/dislike"
+        timeout = min(max(float(self.cfg["http_timeout_sec"]), 5.0), 12.0)
+        resp = requests.post(url, json={"painting_id": str(painting_id)}, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
+    def search_server_paintings(self, query: str, limit: int = 3) -> Dict[str, Any]:
+        """按油画名称或画家名（支持中文/英文）请求服务端检索并拉取公有领域油画。"""
+        self.reload_config()
+        url = f"{self._base_73e_url()}/paintings/search"
+        timeout = max(float(self.cfg["http_timeout_sec"]), 60.0)
+        resp = requests.post(url, json={"query": str(query), "limit": int(limit)}, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+
     def sync_server_paintings(
         self,
         limit: int = 8,
         genre: str = "all",
         discover_new: bool = False,
+        force_discover: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """触发服务端从芝加哥/大都会博物馆拉取并缓存世界油画到本地。"""
         self.reload_config()
         url = f"{self._base_73e_url()}/paintings/sync"
         timeout = max(float(self.cfg["http_timeout_sec"]), 120.0)
-        resp = requests.post(
-            url,
-            json={"limit": int(limit), "genre": str(genre), "discover_new": bool(discover_new)},
-            timeout=timeout,
-        )
+        payload = {
+            "limit": int(limit),
+            "genre": str(genre),
+            "discover_new": bool(discover_new),
+            "force_discover": bool(discover_new if force_discover is None else force_discover),
+        }
+        resp = requests.post(url, json=payload, timeout=timeout)
         resp.raise_for_status()
         return resp.json()
 

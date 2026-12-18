@@ -2867,6 +2867,7 @@ def _handle_paintings_sync():
         limit = 8
     genre = str(body.get("genre") or "all").strip().lower()
     discover_new = bool(body.get("discover_new", False))
+    force_discover = bool(body.get("force_discover", discover_new))
     rc = rdp73e.get_runtime_config()
 
     with _PAINTINGS_SYNC_LOCK:
@@ -2875,6 +2876,7 @@ def _handle_paintings_sync():
             limit=limit,
             genre=genre,
             discover_new=discover_new,
+            force_discover=force_discover,
             api_channels=rc.get("api_channels"),
         )
     return jsonify(res)
@@ -3055,6 +3057,106 @@ def _handle_paintings_preview():
     return resp
 
 
+def _handle_paintings_list():
+    from oil_painting_gallery import get_paintings_status, list_paintings
+
+    filter_mode = str(request.args.get("filter") or "all").strip().lower()
+    cached_only = str(request.args.get("cached_only") or "1").strip().lower() not in ("0", "false", "no")
+    cache_dir = _get_paintings_cache_dir()
+    items = list_paintings(cache_dir, filter_mode=filter_mode, cached_only=cached_only)
+    st = get_paintings_status(cache_dir)
+    return jsonify(
+        {
+            "ok": True,
+            "filter": filter_mode,
+            "items": items,
+            "cached_total": st["cached_total"],
+            "catalog_total": st["catalog_total"],
+            "liked_total": st["liked_total"],
+            "disliked_total": st["disliked_total"],
+            "last_auto_sync_date": st["last_auto_sync_date"],
+        }
+    )
+
+
+def _handle_paintings_thumb(painting_id: str):
+    from oil_painting_gallery import get_or_create_painting_thumb
+
+    p = get_or_create_painting_thumb(_get_paintings_cache_dir(), painting_id=painting_id)
+    if p is None or not p.is_file():
+        abort(404)
+    resp = send_file(p, mimetype="image/jpeg", as_attachment=False)
+    resp.headers["Cache-Control"] = "public, max-age=3600"
+    return resp
+
+
+def _handle_paintings_like():
+    from oil_painting_gallery import set_painting_like
+
+    body = request.get_json(silent=True) or {}
+    pid = str(body.get("painting_id") or body.get("id") or "").strip()
+    liked = bool(body.get("liked", True))
+    res = set_painting_like(_get_paintings_cache_dir(), painting_id=pid, liked=liked)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+def _handle_paintings_dislike():
+    from oil_painting_gallery import dislike_and_delete_painting
+
+    body = request.get_json(silent=True) or {}
+    pid = str(body.get("painting_id") or body.get("id") or "").strip()
+    res = dislike_and_delete_painting(_get_paintings_cache_dir(), painting_id=pid)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+def _handle_paintings_search():
+    from oil_painting_gallery import search_and_fetch_paintings
+
+    body = request.get_json(silent=True) or {}
+    query = str(body.get("query") or "").strip()
+    try:
+        limit = max(1, min(10, int(body.get("limit", 3))))
+    except Exception:
+        limit = 3
+    rc = rdp73e.get_runtime_config()
+    with _PAINTINGS_SYNC_LOCK:
+        res = search_and_fetch_paintings(
+            cache_dir=_get_paintings_cache_dir(),
+            query=query,
+            limit=limit,
+            api_channels=rc.get("api_channels"),
+        )
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+def _handle_paintings_display():
+    from art_stylizer import load_creative_settings, normalize_creative_settings
+
+    body = request.get_json(silent=True) or {}
+    pid = str(body.get("painting_id") or body.get("id") or "").strip()
+    if not pid:
+        return jsonify({"error": "缺少 painting_id"}), 400
+    overrides: dict = {}
+    for k in ("framing_mode", "painting_enhance"):
+        if body.get(k):
+            overrides[k] = str(body[k]).strip()
+    base_settings = load_creative_settings(_get_creative_settings_file()) or {}
+    clean_creative = normalize_creative_settings({**base_settings, **overrides})
+    try:
+        with _RPI_73E_RANDOM_LOCK:
+            meta = rdp73e.render_specific_painting_on_demand(
+                painting_id=pid,
+                output_root=BIN_OUTPUT_DIR,
+                paintings_cache_dir=_get_paintings_cache_dir(),
+                creative_settings=clean_creative,
+            )
+        return jsonify(meta)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
 @app.get("/static/inktime/<key>/73e/creative")
 def rpi_73e_creative_get(key: str):
     if key != DOWNLOAD_KEY:
@@ -3090,11 +3192,53 @@ def rpi_73e_paintings_status(key: str):
     return _handle_paintings_status()
 
 
+@app.get("/static/inktime/<key>/73e/paintings/list")
+def rpi_73e_paintings_list(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_list()
+
+
+@app.get("/static/inktime/<key>/73e/paintings/thumb/<painting_id>.jpg")
+def rpi_73e_paintings_thumb(key: str, painting_id: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_thumb(painting_id)
+
+
 @app.post("/static/inktime/<key>/73e/paintings/sync")
 def rpi_73e_paintings_sync(key: str):
     if key != DOWNLOAD_KEY:
         abort(404)
     return _handle_paintings_sync()
+
+
+@app.post("/static/inktime/<key>/73e/paintings/like")
+def rpi_73e_paintings_like(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_like()
+
+
+@app.post("/static/inktime/<key>/73e/paintings/dislike")
+def rpi_73e_paintings_dislike(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_dislike()
+
+
+@app.post("/static/inktime/<key>/73e/paintings/search")
+def rpi_73e_paintings_search(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_search()
+
+
+@app.post("/static/inktime/<key>/73e/paintings/display")
+def rpi_73e_paintings_display(key: str):
+    if key != DOWNLOAD_KEY:
+        abort(404)
+    return _handle_paintings_display()
 
 
 @app.route("/static/inktime/<key>/73e/paintings/random", methods=["POST", "GET"])
@@ -3141,10 +3285,46 @@ def webui_paintings_status():
     return _handle_paintings_status()
 
 
+@app.get("/api/paintings/list")
+def webui_paintings_list():
+    _require_webui_enabled()
+    return _handle_paintings_list()
+
+
+@app.get("/api/paintings/thumb/<painting_id>.jpg")
+def webui_paintings_thumb(painting_id: str):
+    _require_webui_enabled()
+    return _handle_paintings_thumb(painting_id)
+
+
 @app.post("/api/paintings/sync")
 def webui_paintings_sync():
     _require_webui_enabled()
     return _handle_paintings_sync()
+
+
+@app.post("/api/paintings/like")
+def webui_paintings_like():
+    _require_webui_enabled()
+    return _handle_paintings_like()
+
+
+@app.post("/api/paintings/dislike")
+def webui_paintings_dislike():
+    _require_webui_enabled()
+    return _handle_paintings_dislike()
+
+
+@app.post("/api/paintings/search")
+def webui_paintings_search():
+    _require_webui_enabled()
+    return _handle_paintings_search()
+
+
+@app.post("/api/paintings/display")
+def webui_paintings_display():
+    _require_webui_enabled()
+    return _handle_paintings_display()
 
 
 @app.route("/api/paintings/random", methods=["POST", "GET"])
