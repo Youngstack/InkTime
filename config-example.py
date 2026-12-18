@@ -146,5 +146,21 @@ E6_WEATHER_CITY = "上海"
 E6_WEATHER_AI_RERANK = True
 E6_WEATHER_SHOW_BADGE = True
 
+# =========================================================
+# 第三阶段玩法：世界油画展 & 智能柔和构图装裱（也可直接在 Web 控制台配置）
+# =========================================================
+# 内容源："photos"（我的个人相册）| "paintings"（世界名画·油画展）| "mixed"（相册 + 油画混播）
+E6_DISPLAY_SOURCE = "photos"
+# 智能构图装裱（同时作用于油画与个人照片，告别生硬裁切）：
+#   "smart_mat"   -> 智能装裱（推荐：比例接近用焦点铺满，比例差异大用美术馆卡纸画框完整呈现）
+#   "museum_mat"  -> 美术馆卡纸画框（始终 100% 完整展示原画 + 双线细框）
+#   "smart_cover" -> 智能焦点铺满（自动识别画面主体居中裁切）
+E6_FRAMING_MODE = "smart_mat"
+# 世界油画流派筛选："all" | "impressionism" | "post_impressionism" | "landscape" | "classical_modern"
+E6_PAINTING_GENRE = "all"
+# 油画 E6 显色优化强度："light"（柔和原味）| "medium"（均衡油彩，推荐）| "strong"（浓郁厚涂）
+E6_PAINTING_ENHANCE = "medium"
+
+
 
 

@@ -50,6 +50,11 @@ from weather_curator import (
     choose_photos_with_weather,
     fetch_weather_snapshot,
 )
+from oil_painting_gallery import (
+    fit_image_adaptive,
+    optimize_oil_painting_for_e6,
+    pick_paintings_for_display,
+)
 
 import importlib.util
 from types import SimpleNamespace
@@ -200,6 +205,10 @@ def get_runtime_config() -> Dict[str, Any]:
     creative_settings_path = bin_output_dir.parent / "creative_settings.json"
     ui_creative = load_creative_settings(creative_settings_path)
     cfg_creative_defaults = {
+        "display_source": getattr(cfg, "E6_DISPLAY_SOURCE", DEFAULT_CREATIVE_SETTINGS["display_source"]),
+        "framing_mode": getattr(cfg, "E6_FRAMING_MODE", DEFAULT_CREATIVE_SETTINGS["framing_mode"]),
+        "painting_genre": getattr(cfg, "E6_PAINTING_GENRE", DEFAULT_CREATIVE_SETTINGS["painting_genre"]),
+        "painting_enhance": getattr(cfg, "E6_PAINTING_ENHANCE", DEFAULT_CREATIVE_SETTINGS["painting_enhance"]),
         "art_style": getattr(cfg, "E6_ART_STYLE", DEFAULT_CREATIVE_SETTINGS["art_style"]),
         "art_engine": getattr(cfg, "E6_ART_ENGINE", DEFAULT_CREATIVE_SETTINGS["art_engine"]),
         "art_intensity": getattr(cfg, "E6_ART_INTENSITY", DEFAULT_CREATIVE_SETTINGS["art_intensity"]),
@@ -242,6 +251,7 @@ def get_runtime_config() -> Dict[str, Any]:
         "creative_settings_path": creative_settings_path,
         "ui_creative_active": ui_creative is not None,
         "art_cache_dir": bin_output_dir.parent / "art_cache",
+        "paintings_cache_dir": bin_output_dir.parent / "paintings_cache",
         "weather_cache_path": bin_output_dir.parent / "weather_cache.json",
         "api_channels": api_channels,
         "ai_image_api_key": ai_image_api_key,
@@ -789,31 +799,124 @@ def render_e6_indexed(
     with Image.open(img_path) as raw_img:
         photo = ImageOps.exif_transpose(raw_img).convert("RGB")
 
-    photo_fitted = _fit_photo_to_area(photo, canvas_w, photo_h, crop_mode=crop_mode)
+    is_painting = bool(item.get("is_painting"))
+    if creative_settings is not None:
+        effective_framing = str(creative_settings.get("framing_mode") or "smart_mat").strip().lower()
+    elif is_painting:
+        effective_framing = "smart_mat"
+    else:
+        effective_framing = crop_mode
 
-    # 若启用了艺术风格（孔版画/浮世绘/波普漫画），在六色量化前执行风格化处理
+    src_w, src_h = photo.size
+    src_ar = src_w / float(max(1, src_h))
+    dst_ar = canvas_w / float(max(1, photo_h))
+    ratio_diff = max(src_ar / dst_ar, dst_ar / src_ar)
+    will_use_mat = (effective_framing == "museum_mat") or (effective_framing == "smart_mat" and ratio_diff > 1.25)
+
     art_style = str((creative_settings or {}).get("art_style") or "none").strip().lower()
-    if creative_settings and art_style != "none":
-        pid = str(item.get("photo_id") or compute_photo_id(str(img_path)))
-        photo_prepared, art_meta = stylize_photo_for_e6(
-            photo_fitted,
-            settings=creative_settings,
-            photo_id=pid,
-            orientation=orientation,
-            cache_dir=art_cache_dir,
-            api_channels=api_channels,
-            explicit_api_key=ai_image_api_key,
-            allow_ai_call=allow_ai_call,
+    applied_framing = effective_framing
+
+    if is_painting:
+        # 世界油画：先做油画专属 E6 显色与笔触优化，再以智能装裱/卡纸画框呈现（保持画框线锐利）
+        penh = str((creative_settings or {}).get("painting_enhance") or "medium").strip().lower()
+        oil_opt = optimize_oil_painting_for_e6(photo, enhance_strength=penh)
+        photo_prepared, applied_framing = fit_image_adaptive(
+            oil_opt,
+            canvas_w,
+            photo_h,
+            framing_mode=effective_framing,
+            gold_accent=True,
         )
+        if isinstance(art_meta_out, dict):
+            art_meta_out.update(
+                {
+                    "style": "oil_painting",
+                    "actual_engine": "oil_e6",
+                    "framing_applied": applied_framing,
+                }
+            )
+    elif creative_settings and art_style != "none":
+        pid = str(item.get("photo_id") or compute_photo_id(str(img_path)))
+        if will_use_mat:
+            # 比例差异大时，先对完整照片按内框尺寸做风格化，再装裱进干净画廊卡纸，绝不生硬裁切也不污染留白
+            pad_y = max(12, min(22, int(round(photo_h * 0.045))))
+            pad_x = max(16, min(28, int(round(canvas_w * 0.04))))
+            inner_w = max(32, canvas_w - 2 * pad_x)
+            inner_h = max(32, photo_h - 2 * pad_y)
+            sc = min(inner_w / float(src_w), inner_h / float(src_h))
+            inner_img = photo.resize(
+                (max(1, int(round(src_w * sc))), max(1, int(round(src_h * sc)))),
+                Image.Resampling.LANCZOS,
+            )
+            styled_inner, art_meta = stylize_photo_for_e6(
+                inner_img,
+                settings=creative_settings,
+                photo_id=pid,
+                orientation=orientation,
+                cache_dir=art_cache_dir,
+                api_channels=api_channels,
+                explicit_api_key=ai_image_api_key,
+                allow_ai_call=allow_ai_call,
+            )
+            photo_prepared, applied_framing = fit_image_adaptive(
+                styled_inner,
+                canvas_w,
+                photo_h,
+                framing_mode="museum_mat",
+                gold_accent=False,
+            )
+        else:
+            photo_fitted, applied_framing = fit_image_adaptive(
+                photo,
+                canvas_w,
+                photo_h,
+                framing_mode=effective_framing,
+                gold_accent=False,
+            )
+            photo_prepared, art_meta = stylize_photo_for_e6(
+                photo_fitted,
+                settings=creative_settings,
+                photo_id=pid,
+                orientation=orientation,
+                cache_dir=art_cache_dir,
+                api_channels=api_channels,
+                explicit_api_key=ai_image_api_key,
+                allow_ai_call=allow_ai_call,
+            )
+        art_meta["framing_applied"] = applied_framing
         if isinstance(art_meta_out, dict):
             art_meta_out.update(art_meta)
     else:
-        photo_prepared = _enhance_photo(
-            photo_fitted,
-            saturation=saturation,
-            contrast=contrast,
-            sharpness=sharpness,
-        )
+        if will_use_mat:
+            photo_enh = _enhance_photo(
+                photo,
+                saturation=saturation,
+                contrast=contrast,
+                sharpness=sharpness,
+            )
+            photo_prepared, applied_framing = fit_image_adaptive(
+                photo_enh,
+                canvas_w,
+                photo_h,
+                framing_mode="museum_mat",
+                gold_accent=False,
+            )
+        else:
+            photo_fitted, applied_framing = fit_image_adaptive(
+                photo,
+                canvas_w,
+                photo_h,
+                framing_mode=effective_framing,
+                gold_accent=False,
+            )
+            photo_prepared = _enhance_photo(
+                photo_fitted,
+                saturation=saturation,
+                contrast=contrast,
+                sharpness=sharpness,
+            )
+        if isinstance(art_meta_out, dict):
+            art_meta_out["framing_applied"] = applied_framing
 
     # 1) 仅对照片区域执行 C 级 Floyd-Steinberg 六色抖动
     pal_img = _build_palette_image(palette_mode)
@@ -956,6 +1059,7 @@ def render_daily_batch(
     palette_mode: Optional[str] = None,
     db_path: Optional[Path] = None,
     output_root: Optional[Path] = None,
+    paintings_cache_dir: Optional[Path] = None,
     font_path: Optional[Path] = None,
     rng: Optional[random.Random] = None,
     text_mode: Optional[str] = None,
@@ -974,6 +1078,11 @@ def render_daily_batch(
     target_db = db_path or rc["db_path"]
     target_out_root = output_root or rc["bin_output_dir"]
     target_out_base = target_out_root / "73e"
+    target_paintings_cache = (
+        paintings_cache_dir
+        if paintings_cache_dir is not None
+        else (target_out_root.parent / "paintings_cache" if output_root is not None else rc["paintings_cache_dir"])
+    )
     target_font = font_path if font_path is not None else rc["font_path"]
     target_text_mode = text_mode or rc["text_render_mode"]
     target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
@@ -988,53 +1097,109 @@ def render_daily_batch(
         if creative_settings is not None
         else rc["creative_settings"]
     )
+    display_source = str(target_creative.get("display_source") or "photos")
+    painting_genre = str(target_creative.get("painting_genre") or "all")
     art_cache_dir = target_out_root.parent / "art_cache"
     weather_cache_path = target_out_root.parent / "weather_cache.json"
     tr = TextRenderer(FontRegistry(rc["font_dirs"]))
 
-    items = load_sim_rows(target_db)
-    if not items:
-        raise SystemExit("没有可用照片（exif_json 为空或解析失败）。")
-
-    # 1) 懂天气选片（未开启或天气获取失败时无缝回退原有选片逻辑）
-    active_weather: Optional[Dict[str, Any]] = None
+    photos: List[Dict[str, Any]] = []
+    info: Dict[str, Any] = {}
     weather_badge = ""
-    if target_creative.get("weather_enabled"):
-        active_weather = weather_snapshot
-        if active_weather is None:
-            active_weather = fetch_weather_snapshot(
-                city=str(target_creative.get("weather_city") or "上海"),
-                cache_path=weather_cache_path,
-                today=target_date,
-            )
-        if active_weather and target_creative.get("weather_show_badge", True):
-            weather_badge = str(active_weather.get("badge") or "")
 
-    if active_weather is not None:
-        photos, info = choose_photos_with_weather(
-            items,
-            target_date,
-            weather=active_weather,
+    # 1) 根据内容源（我的个人相册 / 世界名画油画展 / 混播）组织当日候选列表
+    if display_source == "paintings":
+        pref_orient = target_orientations[0] if target_orientations else rc["default_orientation"]
+        painting_picks = pick_paintings_for_display(
+            cache_dir=target_paintings_cache,
             count=target_count,
-            memory_threshold=rc["memory_threshold"],
+            orientation=pref_orient,
+            genre=painting_genre,
             rng=rng,
-            on_this_day_window_days=rc["on_this_day_window_days"],
-            use_ai_rerank=bool(target_creative.get("weather_ai_rerank", True)),
-            api_channels=rc["api_channels"],
+            allow_download=True,
         )
-    else:
-        photos, info = choose_photos_for_today(
-            items,
-            target_date,
-            count=target_count,
-            memory_threshold=rc["memory_threshold"],
-            rng=rng,
-            fallback_mode=rc["daily_fallback_mode"],
-            on_this_day_window_days=rc["on_this_day_window_days"],
-        )
+        if painting_picks:
+            photos = painting_picks
+            info = {
+                "display_source": "paintings",
+                "painting_genre": painting_genre,
+                "candidate_count": len(painting_picks),
+                "weather_curated": False,
+            }
+
+    if not photos:
+        items = load_sim_rows(target_db)
+        if not items:
+            raise SystemExit("没有可用照片（exif_json 为空或解析失败）。")
+
+        # 懂天气选片（未开启或天气获取失败时无缝回退原有选片逻辑）
+        active_weather: Optional[Dict[str, Any]] = None
         if target_creative.get("weather_enabled"):
-            info["weather_curated"] = False
-            info["weather_fallback"] = True
+            active_weather = weather_snapshot
+            if active_weather is None:
+                active_weather = fetch_weather_snapshot(
+                    city=str(target_creative.get("weather_city") or "上海"),
+                    cache_path=weather_cache_path,
+                    today=target_date,
+                )
+            if active_weather and target_creative.get("weather_show_badge", True):
+                weather_badge = str(active_weather.get("badge") or "")
+
+        if active_weather is not None:
+            photos, info = choose_photos_with_weather(
+                items,
+                target_date,
+                weather=active_weather,
+                count=target_count,
+                memory_threshold=rc["memory_threshold"],
+                rng=rng,
+                on_this_day_window_days=rc["on_this_day_window_days"],
+                use_ai_rerank=bool(target_creative.get("weather_ai_rerank", True)),
+                api_channels=rc["api_channels"],
+            )
+        else:
+            photos, info = choose_photos_for_today(
+                items,
+                target_date,
+                count=target_count,
+                memory_threshold=rc["memory_threshold"],
+                rng=rng,
+                fallback_mode=rc["daily_fallback_mode"],
+                on_this_day_window_days=rc["on_this_day_window_days"],
+            )
+            if target_creative.get("weather_enabled"):
+                info["weather_curated"] = False
+                info["weather_fallback"] = True
+
+        if display_source == "paintings":
+            info["paintings_fallback_to_photos"] = True
+        elif display_source == "mixed" and target_count >= 2:
+            painting_slots = max(1, target_count // 2)
+            pref_orient = target_orientations[0] if target_orientations else rc["default_orientation"]
+            painting_picks = pick_paintings_for_display(
+                cache_dir=target_paintings_cache,
+                count=painting_slots,
+                orientation=pref_orient,
+                genre=painting_genre,
+                rng=rng,
+                allow_download=True,
+            )
+            if painting_picks:
+                mixed_list: List[Dict[str, Any]] = []
+                p_idx = 0
+                o_idx = 0
+                while len(mixed_list) < target_count and (p_idx < len(photos) or o_idx < len(painting_picks)):
+                    if p_idx < len(photos):
+                        mixed_list.append(photos[p_idx])
+                        p_idx += 1
+                    if len(mixed_list) < target_count and o_idx < len(painting_picks):
+                        mixed_list.append(painting_picks[o_idx])
+                        o_idx += 1
+                photos = mixed_list
+                info["display_source"] = "mixed"
+                info["mixed_paintings"] = o_idx
+        else:
+            info["display_source"] = "photos"
 
     if not photos:
         raise SystemExit("选片结果为空。")
@@ -1046,6 +1211,7 @@ def render_daily_batch(
         entry: Dict[str, Any] = {
             "index": idx,
             "photo_id": chosen.get("photo_id") or compute_photo_id(chosen["path"]),
+            "is_painting": bool(chosen.get("is_painting")),
             "date": chosen["date"],
             "md": chosen["md"],
             "memory": chosen["memory"],
@@ -1054,6 +1220,13 @@ def render_daily_batch(
             "weather_reason": chosen.get("weather_reason", ""),
             "files": {},
         }
+        if chosen.get("is_painting"):
+            entry["painting_id"] = chosen.get("painting_id", "")
+            entry["title_zh"] = chosen.get("title_zh", "")
+            entry["artist_zh"] = chosen.get("artist_zh", "")
+            entry["year"] = chosen.get("year", "")
+            entry["museum_zh"] = chosen.get("museum_zh", "")
+            entry["genre"] = chosen.get("genre", "")
         meta_photos.append(entry)
 
     last_art_meta: Dict[str, Any] = {}
@@ -1065,6 +1238,8 @@ def render_daily_batch(
 
         for idx, chosen in enumerate(photos):
             art_meta_this: Dict[str, Any] = {}
+            # 世界油画底部为「《画名》· 画家 | 年代 · 博物馆」展签，避免天气角标挤占展签排版
+            item_weather_badge = "" if chosen.get("is_painting") else weather_badge
             # 为保护 AI 付费配额，每日批量渲染仅对主图 photo_0 主动发起新 AI 生成；
             # 其余候选若已命中缓存则直接复用 AI 缓存，否则自动走本地艺术风格引擎。
             indexed_img = render_e6_indexed(
@@ -1086,7 +1261,7 @@ def render_daily_batch(
                 api_channels=rc["api_channels"],
                 ai_image_api_key=rc["ai_image_api_key"],
                 allow_ai_call=(allow_ai_call and idx == 0),
-                weather_badge=weather_badge,
+                weather_badge=item_weather_badge,
                 art_meta_out=art_meta_this,
             )
             if idx == 0 and art_meta_this:
@@ -1137,6 +1312,10 @@ def render_daily_batch(
         "palette_mode": target_palette,
         "text_render_mode": target_text_mode,
         "creative": {
+            "display_source": target_creative["display_source"],
+            "framing_mode": target_creative["framing_mode"],
+            "painting_genre": target_creative["painting_genre"],
+            "painting_enhance": target_creative["painting_enhance"],
             "art_style": target_creative["art_style"],
             "art_engine": target_creative["art_engine"],
             "art_intensity": target_creative["art_intensity"],
@@ -1364,6 +1543,152 @@ def render_random_photo_on_demand(
         "text_render_mode": target_text_mode,
         "art": art_meta_last,
         "weather_badge": weather_badge,
+        "files": files_meta,
+    }
+    meta_path = target_out_base / "random_meta.json"
+    _atomic_write_bytes(meta_path, json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
+    return meta
+
+
+def render_random_painting_on_demand(
+    exclude_ids: Optional[Sequence[str]] = None,
+    orientations: Optional[Sequence[str]] = None,
+    preferred_orientation: Optional[str] = None,
+    genre: Optional[str] = None,
+    palette_mode: Optional[str] = None,
+    output_root: Optional[Path] = None,
+    paintings_cache_dir: Optional[Path] = None,
+    font_path: Optional[Path] = None,
+    rng: Optional[random.Random] = None,
+    text_mode: Optional[str] = None,
+    text_threshold: Optional[int] = None,
+    supersample_scale: Optional[int] = None,
+    typography: Optional[TypographyConfig] = None,
+    creative_settings: Optional[Dict[str, Any]] = None,
+    allow_download: bool = True,
+) -> Dict[str, Any]:
+    """
+    从世界油画馆藏中按当前屏幕方向优先挑选一幅未重复油画（按需联网拉取并本地缓存），
+    实时渲染横/竖双方向 E6 产物到 73e/<orient>/random.{bin,png} 与 73e/random_meta.json。
+    """
+    rc = get_runtime_config()
+    target_orientations = list(orientations) if orientations else rc["render_orientations"]
+    target_palette = palette_mode or rc["palette_mode"]
+    target_out_root = output_root or rc["bin_output_dir"]
+    target_out_base = target_out_root / "73e"
+    target_paintings_cache = (
+        paintings_cache_dir
+        if paintings_cache_dir is not None
+        else (target_out_root.parent / "paintings_cache" if output_root is not None else rc["paintings_cache_dir"])
+    )
+    target_font = font_path if font_path is not None else rc["font_path"]
+    target_text_mode = text_mode or rc["text_render_mode"]
+    target_text_threshold = text_threshold if text_threshold is not None else rc["text_threshold"]
+    target_ss = supersample_scale if supersample_scale is not None else rc["text_supersample_scale"]
+    target_typo = typography if typography is not None else (
+        rc["typography"]
+        if (rc["text_render_mode"] != "legacy" or rc.get("ui_typography_active") or getattr(cfg, "E6_TYPOGRAPHY", None))
+        else None
+    )
+    target_creative = (
+        normalize_creative_settings(creative_settings)
+        if creative_settings is not None
+        else dict(rc["creative_settings"])
+    )
+    target_genre = str(genre or target_creative.get("painting_genre") or "all").strip().lower()
+    pref_orient = (
+        preferred_orientation
+        if preferred_orientation in VALID_ORIENTATIONS
+        else (target_orientations[0] if target_orientations else rc["default_orientation"])
+    )
+
+    tr = TextRenderer(FontRegistry(rc["font_dirs"]))
+    r = rng if rng is not None else random.Random()
+
+    picks = pick_paintings_for_display(
+        cache_dir=target_paintings_cache,
+        count=1,
+        orientation=pref_orient,
+        genre=target_genre,
+        exclude_ids=exclude_ids,
+        rng=r,
+        allow_download=allow_download,
+    )
+    if not picks:
+        raise RuntimeError("暂无可用世界油画：本地尚未缓存且无法连接博物馆图库，请检查 Unraid 代理网络或先执行「缓存名画库」。")
+
+    chosen = picks[0]
+    target_out_base.mkdir(parents=True, exist_ok=True)
+
+    files_meta: Dict[str, Any] = {}
+    art_meta_last: Dict[str, Any] = {}
+    for orient in target_orientations:
+        if orient not in VALID_ORIENTATIONS:
+            continue
+        orient_dir = target_out_base / orient
+        orient_dir.mkdir(parents=True, exist_ok=True)
+
+        art_meta_this: Dict[str, Any] = {}
+        indexed_img = render_e6_indexed(
+            chosen,
+            orientation=orient,
+            palette_mode=target_palette,
+            font_path=target_font,
+            saturation=rc["saturation"],
+            contrast=rc["contrast"],
+            sharpness=rc["sharpness"],
+            crop_mode=rc["crop_mode"],
+            text_threshold=target_text_threshold,
+            text_mode=target_text_mode,
+            supersample_scale=target_ss,
+            typography=target_typo,
+            text_renderer=tr,
+            creative_settings=target_creative,
+            allow_ai_call=False,
+            weather_badge="",
+            art_meta_out=art_meta_this,
+        )
+        if art_meta_this:
+            art_meta_last = dict(art_meta_this)
+        preview_rgb = indexed_to_preview_rgb(indexed_img, palette_mode=target_palette)
+        bin_data = pack_e6_4bpp(indexed_img)
+
+        bin_path = orient_dir / "random.bin"
+        png_path = orient_dir / "random.png"
+        _atomic_write_bytes(bin_path, bin_data)
+        tmp_png = png_path.with_suffix(".png.tmp")
+        preview_rgb.save(tmp_png, format="PNG")
+        os.replace(tmp_png, png_path)
+
+        sha = hashlib.sha256(bin_data).hexdigest()
+        files_meta[orient] = {
+            "bin": f"{orient}/random.bin",
+            "png": f"{orient}/random.png",
+            "size": len(bin_data),
+            "sha256": sha,
+        }
+
+    meta: Dict[str, Any] = {
+        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "mode": "painting",
+        "is_painting": True,
+        "photo_id": chosen["photo_id"],
+        "painting_id": chosen.get("painting_id", ""),
+        "title_zh": chosen.get("title_zh", ""),
+        "artist_zh": chosen.get("artist_zh", ""),
+        "year": chosen.get("year", ""),
+        "museum_zh": chosen.get("museum_zh", ""),
+        "genre": chosen.get("genre", ""),
+        "date": chosen["date"],
+        "md": "",
+        "memory": chosen["memory"],
+        "city": chosen.get("city", ""),
+        "side": chosen.get("side", ""),
+        "orientations": target_orientations,
+        "palette_mode": target_palette,
+        "text_render_mode": target_text_mode,
+        "art": art_meta_last,
+        "weather_badge": "",
         "files": files_meta,
     }
     meta_path = target_out_base / "random_meta.json"

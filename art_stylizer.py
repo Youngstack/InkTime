@@ -91,6 +91,10 @@ VALID_ART_ENGINES = tuple(item["id"] for item in UI_ART_ENGINES)
 VALID_ART_INTENSITIES = tuple(item["id"] for item in UI_ART_INTENSITIES)
 
 DEFAULT_CREATIVE_SETTINGS: Dict[str, Any] = {
+    "display_source": "photos",
+    "framing_mode": "smart_mat",
+    "painting_genre": "all",
+    "painting_enhance": "medium",
     "art_style": "none",
     "art_engine": "local",
     "art_intensity": "medium",
@@ -108,6 +112,22 @@ def normalize_creative_settings(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]
     out = dict(DEFAULT_CREATIVE_SETTINGS)
     if not isinstance(raw, dict):
         return out
+
+    src = str(raw.get("display_source", out["display_source"]) or "photos").strip().lower()
+    if src in ("photos", "paintings", "mixed"):
+        out["display_source"] = src
+
+    fmode = str(raw.get("framing_mode", out["framing_mode"]) or "smart_mat").strip().lower()
+    if fmode in ("smart_mat", "museum_mat", "smart_cover", "cover", "contain"):
+        out["framing_mode"] = fmode
+
+    pgenre = str(raw.get("painting_genre", out["painting_genre"]) or "all").strip().lower()
+    if pgenre in ("all", "impressionism", "post_impressionism", "landscape", "classical_modern"):
+        out["painting_genre"] = pgenre
+
+    penh = str(raw.get("painting_enhance", out["painting_enhance"]) or "medium").strip().lower()
+    if penh in VALID_ART_INTENSITIES:
+        out["painting_enhance"] = penh
 
     style = str(raw.get("art_style", out["art_style"]) or "none").strip().lower()
     if style in VALID_ART_STYLES:
