@@ -603,6 +603,80 @@ class TestOilPaintingCurationAndSearch(unittest.TestCase):
                 self.assertGreaterEqual(res["cached_total"], 4)
             opg._AIC_IIIF_BLOCKED_UNTIL = 0.0
 
+    def test_named_masterpiece_wikipedia_hit_and_rejects_unrelated_met_portrait(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache_dir = Path(td) / "paintings_cache"
+            fake_jpg = _jpeg_bytes((720, 960))
+
+            class _Resp:
+                def __init__(self, status_code=200, content=b"", json_data=None):
+                    self.status_code = status_code
+                    self.content = content
+                    self._json = json_data or {}
+                    self.headers = {"Content-Type": "image/jpeg" if content else "application/json"}
+
+                def json(self):
+                    return self._json
+
+            def _fake_get(url, *args, **kwargs):
+                if "en.wikipedia.org/w/api.php" in url:
+                    return _Resp(
+                        200,
+                        json_data={
+                            "query": {
+                                "pages": {
+                                    "1001": {
+                                        "pageid": 1001,
+                                        "index": 1,
+                                        "title": "Girl with a Pearl Earring (film)",
+                                        "thumbnail": {"source": "https://upload.wikimedia.org/film.jpg", "width": 600, "height": 900},
+                                        "extract": "A 2003 drama film.",
+                                    },
+                                    "1002": {
+                                        "pageid": 1002,
+                                        "index": 2,
+                                        "title": "Girl with a Pearl Earring",
+                                        "pageimage": "1665_Girl_with_a_Pearl_Earring.jpg",
+                                        "thumbnail": {"source": "https://upload.wikimedia.org/vermeer_pearl.jpg", "width": 760, "height": 960},
+                                        "extract": "Girl with a Pearl Earring is an oil painting by Dutch Golden Age painter Johannes Vermeer, dated c. 1665.",
+                                    },
+                                }
+                            }
+                        },
+                    )
+                if "zh.wikipedia.org/w/api.php" in url:
+                    return _Resp(200, json_data={"query": {"pages": {}}})
+                if "openaccess-api.clevelandart.org" in url:
+                    return _Resp(200, json_data={"data": []})
+                if "collectionapi.metmuseum.org/public/collection/v1.1/search" in url:
+                    return _Resp(200, json_data={"objectIDs": [36082]})
+                if "collectionapi.metmuseum.org/public/collection/v1/objects/36082" in url:
+                    return _Resp(
+                        200,
+                        json_data={
+                            "isPublicDomain": True,
+                            "primaryImageSmall": "https://images.metmuseum.org/36082.jpg",
+                            "medium": "Ink and color on silk",
+                            "classification": "Paintings",
+                            "title": "Portrait of Yizhai's Wife",
+                            "artistDisplayName": "Ruan Zude",
+                            "objectDate": "16th century",
+                        },
+                    )
+                if "commons.wikimedia.org/w/api.php" in url:
+                    return _Resp(200, json_data={"query": {"pages": {}}})
+                return _Resp(200, content=fake_jpg)
+
+            with mock.patch("oil_painting_gallery.requests.get", side_effect=_fake_get), \
+                 mock.patch("oil_painting_gallery.time.sleep", return_value=None):
+                res = opg.search_and_fetch_paintings(cache_dir, query="戴珍珠耳环的少女", limit=3)
+                self.assertTrue(res["ok"])
+                ids = [x["id"] for x in res["fetched"]]
+                self.assertIn("wiki_en_1002", ids)
+                self.assertNotIn("wiki_en_1001", ids)  # 过滤电影条目
+                self.assertNotIn("met_36082", ids)     # 过滤无关肖像《益斋妻肖像》
+                self.assertTrue((cache_dir / "wiki_en_1002.jpg").is_file())
+
 
 class _PaintingMockHandler(http.server.SimpleHTTPRequestHandler):
     out_root: Path
